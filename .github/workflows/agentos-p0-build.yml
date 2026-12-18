@@ -51,7 +51,8 @@ jobs:
           chmod +x gradlew scripts/ci/setup-android-sdk.sh tawcroot/build.sh
           ANDROID_SDK_NATIVE=true bash scripts/ci/setup-android-sdk.sh
           sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          "$sdkmanager" --install "platforms;android-37"
+          "$sdkmanager" --install "platforms;android-37.0" "build-tools;37.0.0"
+          "$sdkmanager" --list_installed
 
       - name: Build installable debug APK
         shell: bash
