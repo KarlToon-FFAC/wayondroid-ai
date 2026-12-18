@@ -29,7 +29,7 @@ int tawcroot_could_be_proc_relative(const char *p)
 	static const char *const leaves[] = {
 		"maps", "stat", "version", "uptime", "loadavg", "devices",
 		"tcp", "tcp6", "overflowuid", "overflowgid",
-		"exe", "cwd", "root", "trace_marker",
+		"exe", "cwd", "root", "trace_marker", "cpuinfo",
 	};
 	const char *leaf = p;
 	for (const char *q = p; *q; q++)
@@ -403,6 +403,8 @@ int tawcroot_proc_shadow_classify(const char *path)
 		return TAWCROOT_PROC_SHADOW_UPTIME;
 	if (tawc_streq(path, "/proc/loadavg"))
 		return TAWCROOT_PROC_SHADOW_LOADAVG;
+	if (tawc_streq(path, "/proc/cpuinfo"))
+		return TAWCROOT_PROC_SHADOW_CPUINFO;
 	/* Last: the only kind whose match can cost a /proc/<n>/status
 	 * read (numeric-pid ownership resolution). */
 	if (is_proc_self_maps(path))
@@ -725,6 +727,124 @@ static long open_selinux_status_shadow(void)
 	return memfd;
 }
 
+
+/* /proc/cpuinfo shadow fd.
+ *
+ * Some ARMv9 SoCs (e.g. Snapdragon 8 Gen 3: Cortex-A520/A720/X4, CPU part
+ * 0xd80/0xd81/0xd82) ship with SVE disabled in the host kernel (no 'sve' in
+ * Features), yet LLVM's sys::getHostCPUName() reads /proc/cpuinfo's
+ * 'CPU part', maps it to an ARMv9 core, and enables +sve/+sve2 in JIT code
+ * (Mesa lavapipe / vulkan.lvp.so), causing immediate SIGILL (ILL_ILLOPC).
+ *
+ * When the host's /proc/cpuinfo exposes ARMv9 SVE-implying CPU parts without
+ * 'sve' in Features, mask those 'CPU part' values in-place to 0xd41
+ * (Cortex-A78, ARMv8.2-A, NEON without SVE). Hosts that actually expose 'sve'
+ * (or have no such CPU parts, e.g. x86_64) get the unmodified /proc/cpuinfo. */
+static int cpuinfo_has_sve(const char *buf, size_t len)
+{
+	size_t i = 0;
+	while (i < len) {
+		size_t line_start = i;
+		while (i < len && buf[i] != '\n') i++;
+		size_t line_end = i;
+		if (i < len && buf[i] == '\n') i++;
+		if (line_end - line_start < 8) continue;
+		if (memcmp(buf + line_start, "Features", 8) != 0) continue;
+		size_t p = line_start + 8;
+		while (p < line_end && buf[p] != ':') p++;
+		if (p >= line_end) continue;
+		p++;
+		while (p < line_end) {
+			while (p < line_end && (buf[p] == ' ' || buf[p] == '\t')) p++;
+			size_t tok = p;
+			while (p < line_end && buf[p] != ' ' && buf[p] != '\t' && buf[p] != '\r') p++;
+			if (p - tok == 3 && memcmp(buf + tok, "sve", 3) == 0)
+				return 1;
+		}
+	}
+	return 0;
+}
+
+static int parse_hex_digit(char c)
+{
+	if (c >= '0' && c <= '9') return c - '0';
+	if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+	if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+	return -1;
+}
+
+static int cpuinfo_mask_armv9_parts(char *buf, size_t len)
+{
+	int masked = 0;
+	size_t i = 0;
+	while (i < len) {
+		size_t line_start = i;
+		while (i < len && buf[i] != '\n') i++;
+		size_t line_end = i;
+		if (i < len && buf[i] == '\n') i++;
+		if (line_end - line_start < 8) continue;
+		if (memcmp(buf + line_start, "CPU part", 8) != 0) continue;
+		size_t p = line_start + 8;
+		while (p < line_end && buf[p] != ':') p++;
+		if (p >= line_end) continue;
+		p++;
+		while (p < line_end && (buf[p] == ' ' || buf[p] == '\t')) p++;
+		if (p + 2 >= line_end || buf[p] != '0' ||
+		    (buf[p + 1] != 'x' && buf[p + 1] != 'X'))
+			continue;
+		p += 2;
+		size_t hex_start = p;
+		unsigned long val = 0;
+		while (p < line_end) {
+			int d = parse_hex_digit(buf[p]);
+			if (d < 0) break;
+			val = (val << 4) | (unsigned long)d;
+			p++;
+		}
+		size_t hex_len = p - hex_start;
+		/* ARMv9 SVE-implying parts: A510(d46), A710(d47), X2(d48), N2(d49),
+		 * A715(d4d), X3(d4e), V2(d4f), A520(d80), A720(d81), X4(d82),
+		 * X925(d85), A725(d87), etc. Exclude non-SVE d4a/d4b/d4c. */
+		if (hex_len >= 3 && val >= 0xd46UL && val <= 0xdffUL &&
+		    val != 0xd4aUL && val != 0xd4bUL && val != 0xd4cUL) {
+			buf[p - 3] = 'd';
+			buf[p - 2] = '4';
+			buf[p - 1] = '1';
+			masked = 1;
+		}
+	}
+	return masked;
+}
+
+static long open_proc_cpuinfo_shadow(void)
+{
+	long fd = tawc_openat(AT_FDCWD, "/proc/cpuinfo",
+			      O_RDONLY | O_CLOEXEC, 0);
+	if (fd < 0) return fd;
+
+	long reg = 0;
+	size_t cap = 0;
+	long n = read_all_growable((int)fd, &reg, &cap);
+	if (n <= 0) {
+		(void)TAWC_RAW(TAWC_SYS_lseek, fd, 0, 0, 0, 0, 0);
+		return fd;
+	}
+
+	char *buf = (char *)(uintptr_t)reg;
+	int changed = !cpuinfo_has_sve(buf, (size_t)n) &&
+		      cpuinfo_mask_armv9_parts(buf, (size_t)n);
+	if (!changed) {
+		tawc_munmap(buf, cap);
+		(void)TAWC_RAW(TAWC_SYS_lseek, fd, 0, 0, 0, 0, 0);
+		return fd;
+	}
+
+	tawc_close((int)fd);
+	long memfd = memfd_from_bytes("tawcroot-cpuinfo", buf, (size_t)n);
+	tawc_munmap(buf, cap);
+	return memfd;
+}
+
 long tawcroot_proc_shadow_open(int kind)
 {
 	switch (kind) {
@@ -753,6 +873,8 @@ long tawcroot_proc_shadow_open(int kind)
 	case TAWCROOT_PROC_SHADOW_TRACE_MARKER:
 		return TAWC_RAW(TAWC_SYS_openat, AT_FDCWD, (long)"/dev/null",
 				O_RDWR | O_CLOEXEC, 0, 0, 0);
+	case TAWCROOT_PROC_SHADOW_CPUINFO:
+		return open_proc_cpuinfo_shadow();
 	default:
 		return TAWC_EINVAL;
 	}
