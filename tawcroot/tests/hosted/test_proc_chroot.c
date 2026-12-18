@@ -130,6 +130,7 @@ static const struct { const char *path; int kind; } shadow_paths[] = {
 	{ "/proc/self/net/tcp6",             TAWCROOT_PROC_SHADOW_TCP6 },
 	{ "/sys/fs/selinux/status",          TAWCROOT_PROC_SHADOW_SELINUX_STATUS },
 	{ "/sys/fs/selinux/enforce",         TAWCROOT_PROC_SHADOW_SELINUX_ENFORCE },
+	{ "/sys/kernel/tracing/trace_marker", TAWCROOT_PROC_SHADOW_TRACE_MARKER },
 };
 #define N_SHADOW_PATHS ((int)(sizeof shadow_paths / sizeof shadow_paths[0]))
 
@@ -172,7 +173,9 @@ test(hosted_proc_shadow_metadata_synthesized)
 		test_int_eq(th_sys(TAWC_SYS_faccessat, AT_FDCWD, path,
 				   R_OK, 0, 0, 0), 0);
 		test_int_eq(th_sys(TAWC_SYS_faccessat, AT_FDCWD, path,
-				   W_OK, 0, 0, 0), TAWC_EACCES);
+				   W_OK, 0, 0, 0),
+			    shadow_paths[i].kind == TAWCROOT_PROC_SHADOW_TRACE_MARKER
+			    ? 0 : TAWC_EACCES);
 		test_int_eq(th_sys(TAWC_SYS_faccessat, AT_FDCWD, path,
 				   X_OK, 0, 0, 0), TAWC_EACCES);
 	}
@@ -1089,5 +1092,48 @@ test(hosted_selinuxfs_shadows_permissive)
 	test_int_eq(read((int)fd, &c, 1), 1);
 	test_int_eq(c, '0');
 	close((int)fd);
+	th_teardown(&v);
+}
+
+
+/* trace_marker redirects to /dev/null so zygote's fstat + whitelist check
+ * succeeds on Android 14+ where SELinux denies getattr on tracefs. */
+test(hosted_trace_marker_redirected_to_devnull)
+{
+	th_view v;
+	th_setup(&v, "trace-marker");
+
+	static const char *const paths[] = {
+		"/sys/kernel/tracing/trace_marker",
+		"/sys/kernel/debug/tracing/trace_marker",
+	};
+	for (size_t i = 0; i < sizeof paths / sizeof paths[0]; i++) {
+		const char *path = paths[i];
+		long fd = th_sys(TAWC_SYS_openat, AT_FDCWD, path,
+				 O_WRONLY | O_CLOEXEC, 0, 0, 0);
+		test_true(fd >= 0);
+		test_int_eq(fcntl((int)fd, F_GETFD) & FD_CLOEXEC, FD_CLOEXEC);
+		test_int_eq(write((int)fd, "B|1|test\n", 9), 9);
+
+		struct stat st;
+		test_int_eq(th_sys(TAWC_SYS_fstat, fd, &st, 0, 0, 0, 0), 0);
+		test_true(S_ISCHR(st.st_mode));
+
+		char linkpath[64], target[64];
+		snprintf(linkpath, sizeof linkpath, "/proc/self/fd/%ld", fd);
+		long n = th_sys(TAWC_SYS_readlinkat, AT_FDCWD, linkpath,
+				target, sizeof target - 1, 0, 0);
+		test_true(n > 0);
+		target[n] = 0;
+		test_str_eq(target, "/dev/null");
+		close((int)fd);
+
+		/* Without O_CLOEXEC, FD_CLOEXEC must stay clear. */
+		fd = th_sys(TAWC_SYS_openat, AT_FDCWD, path, O_WRONLY, 0, 0, 0);
+		test_true(fd >= 0);
+		test_int_eq(fcntl((int)fd, F_GETFD) & FD_CLOEXEC, 0);
+		close((int)fd);
+	}
+
 	th_teardown(&v);
 }

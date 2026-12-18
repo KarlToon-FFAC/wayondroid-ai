@@ -29,7 +29,7 @@ int tawcroot_could_be_proc_relative(const char *p)
 	static const char *const leaves[] = {
 		"maps", "stat", "version", "uptime", "loadavg", "devices",
 		"tcp", "tcp6", "overflowuid", "overflowgid",
-		"exe", "cwd", "root",
+		"exe", "cwd", "root", "trace_marker",
 	};
 	const char *leaf = p;
 	for (const char *q = p; *q; q++)
@@ -369,6 +369,15 @@ int tawcroot_proc_shadow_classify(const char *path)
 			return TAWCROOT_PROC_SHADOW_SELINUX_ENFORCE;
 		return TAWCROOT_PROC_SHADOW_NONE;
 	}
+	/* tracefs: Android's untrusted_app SELinux policy allows open(O_WRONLY)
+	 * on trace_marker (used by libcutils atrace) but denies getattr/fstat,
+	 * which makes zygote's FileDescriptorInfo::CreateFromFd abort
+	 * ("Unable to stat <fd>") before forking system_server. Redirect to
+	 * /dev/null: writable, fstat-able, discards writes, and in AOSP
+	 * zygote's fd path whitelist. */
+	if (tawc_streq(path, "/sys/kernel/tracing/trace_marker") ||
+	    tawc_streq(path, "/sys/kernel/debug/tracing/trace_marker"))
+		return TAWCROOT_PROC_SHADOW_TRACE_MARKER;
 	if (!tawc_starts_with(path, "/proc/"))
 		return TAWCROOT_PROC_SHADOW_NONE;
 	long tid;
@@ -741,6 +750,9 @@ long tawcroot_proc_shadow_open(int kind)
 		return open_selinux_status_shadow();
 	case TAWCROOT_PROC_SHADOW_SELINUX_ENFORCE:
 		return memfd_from_bytes("tawcroot-selinux-enforce", "0", 1);
+	case TAWCROOT_PROC_SHADOW_TRACE_MARKER:
+		return TAWC_RAW(TAWC_SYS_openat, AT_FDCWD, (long)"/dev/null",
+				O_RDWR | O_CLOEXEC, 0, 0, 0);
 	default:
 		return TAWC_EINVAL;
 	}
@@ -796,7 +808,8 @@ long tawcroot_proc_shadow_stat(int kind, struct stat *out)
 	out->st_dev = (__typeof__(out->st_dev))
 		TAWC_MKDEV(proc_dev_major_cache, proc_dev_minor_cache);
 	out->st_ino = (__typeof__(out->st_ino))shadow_ino(kind);
-	out->st_mode = S_IFREG | 0444;
+	out->st_mode = (kind == TAWCROOT_PROC_SHADOW_TRACE_MARKER)
+		? (S_IFREG | 0666) : (S_IFREG | 0444);
 	out->st_nlink = 1;
 	out->st_uid = 0;
 	out->st_gid = 0;
@@ -823,7 +836,8 @@ long tawcroot_proc_shadow_statx(int kind, unsigned int mask,
 	out->stx_dev_major = proc_dev_major_cache;
 	out->stx_dev_minor = proc_dev_minor_cache;
 	out->stx_ino = shadow_ino(kind);
-	out->stx_mode = (uint16_t)(S_IFREG | 0444);
+	out->stx_mode = (uint16_t)((kind == TAWCROOT_PROC_SHADOW_TRACE_MARKER)
+		? (S_IFREG | 0666) : (S_IFREG | 0444));
 	out->stx_nlink = 1;
 	out->stx_uid = 0;
 	out->stx_gid = 0;
@@ -858,6 +872,8 @@ long tawcroot_proc_shadow_access(int kind, int mode)
 	 * write or execute probe is -EACCES. faccessat carries no flags
 	 * and faccessat2-with-flags is already -ENOSYS'd by the handler,
 	 * so there is no NOFOLLOW variant to consider. */
+	if (kind == TAWCROOT_PROC_SHADOW_TRACE_MARKER)
+		return (mode & 1 /*X_OK*/) ? TAWC_EACCES : 0;
 	if (mode & (2 /*W_OK*/ | 1 /*X_OK*/)) return TAWC_EACCES;
 	return 0;
 }

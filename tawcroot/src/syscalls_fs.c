@@ -339,11 +339,19 @@ static long handle_openat(const tawcroot_syscall_args *args, ucontext_t *uc)
 	 * "self/maps", ...) or openat(proc_dir_fd, "sys/kernel/overflowuid",
 	 * ...). One extra readlinkat per non-AT_FDCWD relative O_RDONLY-ish
 	 * open; only fires when the absolute classify didn't match. */
-	if ((flags & O_ACCMODE) == O_RDONLY &&
-	    (flags & O_DIRECTORY) == 0 &&
+	if ((flags & O_DIRECTORY) == 0 &&
 	    (flags & O_PATH) == 0) {
 		int kind = proc_shadow_classify_at(scratch, dirfd, path);
-		if (kind != TAWCROOT_PROC_SHADOW_NONE) {
+		if (kind == TAWCROOT_PROC_SHADOW_TRACE_MARKER) {
+			/* Redirect trace_marker to /dev/null while preserving
+			 * the caller's access mode and fd flags. */
+			int dn_flags = flags & (O_ACCMODE | O_CLOEXEC |
+						O_NONBLOCK | O_APPEND);
+			return TAWC_RAW(TAWC_SYS_openat, AT_FDCWD,
+					(long)"/dev/null", dn_flags, 0, 0, 0);
+		}
+		if (kind != TAWCROOT_PROC_SHADOW_NONE &&
+		    (flags & O_ACCMODE) == O_RDONLY) {
 			long shadow = tawcroot_proc_shadow_open(kind);
 			/* The shadow memfds are created MFD_CLOEXEC.
 			 * If the guest didn't ask for O_CLOEXEC, clear
