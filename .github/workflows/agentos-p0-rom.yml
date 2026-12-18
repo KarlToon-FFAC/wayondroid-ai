@@ -1,0 +1,90 @@
+name: AgentOS Android 13 ROM
+
+on:
+  push:
+    branches: [agentos/p0-baseline]
+    paths: ['.github/workflows/agentos-p0-rom.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: agentos-rom-android13-vanilla-20260927
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: rom-android13-vanilla-20260927
+      SYSTEM_URL: https://downloads.sourceforge.net/project/waydroid/images/system/lineage/waydroid_arm64_only/lineage-20.0-20260927-VANILLA-waydroid_arm64_only-system.zip
+      VENDOR_URL: https://downloads.sourceforge.net/project/waydroid/images/vendor/waydroid_arm64_only/lineage-20.0-20260927-MAINLINE-waydroid_arm64_only-vendor.zip
+      SYSTEM_SHA: a7806741ea8ca5be917d0c66b031d97a60abb7a95031ca5b35c40620b6273ccd
+      VENDOR_SHA: bd502c53ada5019e0fad3beb6feb248ce45c9ea500870f4725e0d12624baef0a
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check for existing ROM release
+        id: exists
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "ROM already published: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Download pinned official Waydroid images
+        if: steps.exists.outputs.exists == 'false'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p images dist
+          curl --fail --location --retry 5 --retry-all-errors --connect-timeout 30 -o system.zip "$SYSTEM_URL"
+          curl --fail --location --retry 5 --retry-all-errors --connect-timeout 30 -o vendor.zip "$VENDOR_URL"
+          printf '%s  system.zip\n%s  vendor.zip\n' "$SYSTEM_SHA" "$VENDOR_SHA" | sha256sum -c -
+          unzip -j system.zip system.img -d images
+          unzip -j vendor.zip vendor.img -d images
+          test -s images/system.img
+          test -s images/vendor.img
+      - name: Pack and validate compressed VROM
+        if: steps.exists.outputs.exists == 'false'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Provisioning uses ZipFile.getInputStream, supporting DEFLATED payloads.
+          # Keep upstream manifest and image hashing; only compress this distribution copy.
+          sed 's/zipfile.ZIP_STORED/zipfile.ZIP_DEFLATED/' rom/package_vrom.py > "$RUNNER_TEMP/package_vrom.py"
+          python3 "$RUNNER_TEMP/package_vrom.py" --kind waydroid images dist/waydroid-android13-vanilla-arm64.vrom --name "Waydroid LineageOS 20 VANILLA" --android-version 13 --api-level 33
+          python3 - <<'PY'
+          import hashlib, json, zipfile
+          from pathlib import Path
+          p = Path("dist/waydroid-android13-vanilla-arm64.vrom")
+          assert p.stat().st_size < 2 * 1024**3, "GitHub release asset exceeds 2 GiB"
+          with zipfile.ZipFile(p) as z:
+              assert set(z.namelist()) == {"manifest.json", "system.img", "vendor.img"}
+              m = json.loads(z.read("manifest.json"))
+              assert m["kind"] == "waydroid" and m["androidVersion"] == "13" and m["apiLevel"] == 33
+              assert m["supportedAbis"] == ["arm64-v8a"]
+              for name in ("system.img", "vendor.img"):
+                  with z.open(name) as f:
+                      assert hashlib.file_digest(f, "sha256").hexdigest() == m["sha256"][name]
+          PY
+          (cd dist && sha256sum waydroid-android13-vanilla-arm64.vrom > SHA256SUMS.txt)
+          printf 'System: %s\nSHA-256: %s\nVendor: %s\nSHA-256: %s\nSource commit: %s\n' "$SYSTEM_URL" "$SYSTEM_SHA" "$VENDOR_URL" "$VENDOR_SHA" "$GITHUB_SHA" > dist/SOURCE_INFO.txt
+      - name: Publish independent ROM pre-release
+        if: steps.exists.outputs.exists == 'false'
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Android 13 VANILLA ROM (LineageOS 20, 2026-09-27)" --prerelease --latest=false \
+            --notes "Independent arm64-only rootless Wayondroid guest ROM. Download and import once. Repacked official Waydroid VANILLA and MAINLINE vendor images; no Google apps. Source/download information and checksums attached. Upstream: https://github.com/waydroid/waydroid and https://sourceforge.net/projects/waydroid/. Images and manifest verified; physical-device boot untested." \
+            dist/waydroid-android13-vanilla-arm64.vrom dist/SHA256SUMS.txt dist/SOURCE_INFO.txt
+          echo "Release: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG" >> "$GITHUB_STEP_SUMMARY"
