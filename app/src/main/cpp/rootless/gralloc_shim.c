@@ -1,12 +1,20 @@
-/* gralloc.default, replaced: the image's gralloc.default with buffer heights padded.
+/* gralloc.default, replaced: the image's gralloc.default with lavapipe-aligned stride and padded height.
  *
- * gralloc.default sizes a buffer as stride * height, page rounded. The
- * guest renders with lavapipe (ANGLE over Vulkan), which writes whole
- * 4x4 pixel blocks: on a surface whose height is not a multiple of 4
- * (the 42-row status bar) the last block row lands past the buffer, in
- * the next mapping, and the app dies with SEGV_ACCERR. Allocating a few
- * more rows gives those writes somewhere to go; consumers still use the
- * buffer's own width and height.
+ * gralloc.default aligns stride to 2 pixels ((w + 1) & ~1) and sizes a
+ * buffer as stride * height, page rounded. The guest renders with Mesa
+ * lavapipe (ANGLE over Vulkan):
+ *  1) lavapipe writes whole 4x4 pixel blocks (LP_RASTER_BLOCK_SIZE = 4),
+ *     so unpadded heights crash with SEGV_ACCERR on the last block row.
+ *  2) When SurfaceFlinger imports an AHardwareBuffer via external memory
+ *     (not VkNativeBufferANDROID), lavapipe falls back to
+ *     llvmpipe_texture_layout(), which computes row_stride from
+ *     align(align(w, 4) * bpp, cacheline). When the producer (CPU lock or
+ *     VkNativeBufferANDROID swapchain) wrote using gralloc's 2-pixel
+ *     aligned stride, any sub-width surface whose width is not a multiple
+ *     of the lavapipe row alignment (e.g. Android dialogs) renders sheared.
+ * Aligning the allocated width to match llvmpipe_texture_layout() makes
+ * gralloc's reported *stride agree byte-for-byte with lavapipe while
+ * keeping the caller's logical width and height unchanged.
  *
  * With ro.vendor.vine.gpu=1 the guest renders through gfxstream and
  * buffers are host ColorBuffers instead (gralloc_gpu.c).
@@ -24,6 +32,12 @@
 #include "gralloc_gpu.h"
 
 #define PAD_ROWS 16
+#define LP_RASTER_BLOCK_SIZE 4
+#if defined(__x86_64__) || defined(__i386__)
+#define MESA_CACHELINE 64
+#else
+#define MESA_CACHELINE ((int)sizeof(void*))
+#endif
 
 /* hardware/hardware.h and hardware/gralloc.h, which the NDK lacks */
 struct hw_module_t;
@@ -88,9 +102,43 @@ static const gralloc_module_t* load(void) {
     return real;
 }
 
+static int align_width_for_lavapipe(int w, int format) {
+    int bpp;
+    switch (format) {
+    case 1:    /* HAL_PIXEL_FORMAT_RGBA_8888 */
+    case 2:    /* HAL_PIXEL_FORMAT_RGBX_8888 */
+    case 5:    /* HAL_PIXEL_FORMAT_BGRA_8888 */
+    case 0x22: /* HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED */
+    case 0x2b: /* HAL_PIXEL_FORMAT_RGBA_1010102 */
+        bpp = 4;
+        break;
+    case 4:    /* HAL_PIXEL_FORMAT_RGB_565 */
+        bpp = 2;
+        break;
+    case 0x16: /* HAL_PIXEL_FORMAT_RGBA_FP16 */
+        bpp = 8;
+        break;
+    case 3:    /* HAL_PIXEL_FORMAT_RGB_888 */
+        return (w + MESA_CACHELINE - 1) / MESA_CACHELINE * MESA_CACHELINE;
+    case 0x38: /* HAL_PIXEL_FORMAT_R_8 */
+        bpp = 1;
+        break;
+    default:
+        return (w + LP_RASTER_BLOCK_SIZE - 1) & ~(LP_RASTER_BLOCK_SIZE - 1);
+    }
+    int nblocksx = (w + LP_RASTER_BLOCK_SIZE - 1) & ~(LP_RASTER_BLOCK_SIZE - 1);
+    int row_bytes = (nblocksx * bpp + MESA_CACHELINE - 1) & ~(MESA_CACHELINE - 1);
+    return row_bytes / bpp;
+}
+
 static int padded_alloc(alloc_device_t* dev, int w, int h, int format, int usage, buffer_handle_t* handle,
                         int* stride) {
-    return real_alloc(dev, w, (h + PAD_ROWS - 1) / PAD_ROWS * PAD_ROWS, format, usage, handle, stride);
+    if (format == 0x21 /* HAL_PIXEL_FORMAT_BLOB */ || w <= 0 || h <= 0) {
+        return real_alloc(dev, w, h, format, usage, handle, stride);
+    }
+    int aw = align_width_for_lavapipe(w, format);
+    int ah = (h + PAD_ROWS - 1) / PAD_ROWS * PAD_ROWS;
+    return real_alloc(dev, aw, ah, format, usage, handle, stride);
 }
 
 static int gpu_alloc(alloc_device_t* dev, int w, int h, int format, int usage, buffer_handle_t* handle,
