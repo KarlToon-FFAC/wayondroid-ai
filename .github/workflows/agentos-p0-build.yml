@@ -1,0 +1,119 @@
+name: AgentOS P0 APK
+
+on:
+  push:
+    branches: [agentos/p0-baseline]
+    paths:
+      - '.github/workflows/agentos-p0-build.yml'
+      - 'app/**'
+      - 'tawcroot/**'
+      - 'rom/**'
+      - 'scripts/**'
+      - 'deps/**'
+      - 'gradle/**'
+      - '*.gradle.kts'
+      - 'gradle.properties'
+      - 'gradlew'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agentos-p0-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build rootless software-rendering APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Prepare existing Android SDK or install command-line tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$RUNNER_TEMP/android-sdk}}"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+          chmod +x gradlew scripts/ci/setup-android-sdk.sh tawcroot/build.sh
+          ANDROID_SDK_NATIVE=true bash scripts/ci/setup-android-sdk.sh
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          "$sdkmanager" --install "platforms;android-37"
+
+      - name: Build installable debug APK
+        shell: bash
+        run: ./gradlew --no-daemon --stacktrace :app:assembleDebug
+
+      - name: Check APK and collect assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          test -s "$apk"
+          mkdir -p dist
+          unzip -l "$apk" > dist/apk-contents.txt
+          for name in vine_runtime vine_helper tawcroot binderd vine_wl; do
+            grep -Fq "lib/arm64-v8a/lib${name}.so" dist/apk-contents.txt || { echo "Missing arm64-v8a native library: $name"; exit 1; }
+          done
+          apksigner="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          test -x "$apksigner"
+          "$apksigner" verify --verbose "$apk"
+          cp "$apk" dist/wayondroid-ai-p0-debug.apk
+          (cd dist && sha256sum wayondroid-ai-p0-debug.apk > SHA256SUMS.txt)
+          {
+            echo "source_commit=$GITHUB_SHA"
+            echo "variant=debug"
+            echo "gpu_backend=not prebuilt; software-rendering baseline"
+            echo "guest_rom=not included; import an arm64-only Android 13 .vrom separately"
+            echo "workflow_run=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          } > dist/BUILD_INFO.txt
+
+      - name: Upload APK and validation artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: agentos-p0-debug-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Publish P0 pre-release
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: write
+    steps:
+      - name: Download validated build
+        uses: actions/download-artifact@v4
+        with:
+          name: agentos-p0-debug-${{ github.sha }}
+          path: dist
+
+      - name: Verify checksum and create a unique pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          tag="p0-${GITHUB_SHA:0:12}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "AgentOS P0 debug ${GITHUB_SHA:0:12}" --prerelease \
+            --notes "Installable debug APK for unrooted Android host P0A. This is a software-rendering baseline; GPU libraries and Guest ROM are not included. Guest ROM installation and tests: https://github.com/${GITHUB_REPOSITORY}/blob/agentos/p0-baseline/docs/agentos/P0_INSTALL_TEST.md. Verified APK archive/Android signature and SHA-256 only; no physical-device test has been run." \
+            dist/wayondroid-ai-p0-debug.apk dist/SHA256SUMS.txt dist/BUILD_INFO.txt
+          echo "Release: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$tag" >> "$GITHUB_STEP_SUMMARY"
