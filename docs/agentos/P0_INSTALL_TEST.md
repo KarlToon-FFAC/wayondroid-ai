@@ -28,7 +28,7 @@ export ANDROID_SDK_ROOT="$ANDROID_HOME"
 ```bash
 chmod +x gradlew scripts/ci/setup-android-sdk.sh tawcroot/build.sh
 ANDROID_SDK_NATIVE=true bash scripts/ci/setup-android-sdk.sh
-"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-37"
+"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-37.0" "build-tools;37.0.0"
 ./gradlew :app:assembleDebug
 ```
 
@@ -47,7 +47,7 @@ sha256sum app/build/outputs/apk/debug/app-debug.apk
 unzip -l app/build/outputs/apk/debug/app-debug.apk | grep -E 'lib/arm64-v8a/lib(vine_helper|tawcroot|binderd|vine_wl|vine_runtime)\.so'
 ```
 
-APK 当前 Debug 包名为 com.hexadecinull.vineos.debug；版本为 0.1.0-alpha-debug。保留上游包名和签名配置，避免首测掺入产品改造。本仓原 CI 配置是 .gitlab-ci.yml；本分支不新建 GitHub Actions 构建工作流，也不假设已经有可下载 Release/APK。
+APK 当前 Debug 包名为 com.hexadecinull.vineos.debug；版本为 0.1.0-alpha-debug。保留上游包名和签名配置，避免首测掺入产品改造。本仓的原 CI 配置为 .gitlab-ci.yml。本分支另有 [.github/workflows/agentos-p0-build.yml](../../.github/workflows/agentos-p0-build.yml)，会在匹配源码改动/工作流改动的 push 时自动构建并验证软件渲染基线 APK，成功后通过 GitHub Pre-release 发布。优先从 [Releases](https://github.com/KarlToon-FFAC/wayondroid-ai/releases) 选择成功发布的 P0 预发行包和 SHA256SUMS.txt，或从相应 [Actions](https://github.com/KarlToon-FFAC/wayondroid-ai/actions) 下载 artifact。构建失败则无新 Release。云端 Debug 签名可能因不同 runner 而变化；后续覆盖安装若发生签名冲突，先保留必要 Guest 数据，再决定是否卸载旧版。不在仓库提交签名密钥。
 
 ## 2. 准备 Android 13 VANILLA ROM
 
