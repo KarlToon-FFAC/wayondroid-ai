@@ -82,7 +82,7 @@ final class FloatingConsole {
     private final Runnable observeDock = this::observeDock;
     private final Runnable voiceChanged = this::showVoiceRing;
     private final Runnable voiceLaunchExpiry = this::clearVoiceLaunchProbe;
-    private final BallDrag ballDrag = new BallDrag();
+    private final BallDrag ballDrag;
     private final Consumer<Boolean> blurListener = this::updateFrost;
     private final int ballWidth;
     private final int ballHeight;
@@ -134,6 +134,8 @@ final class FloatingConsole {
         modelsFile = new File(context.getFilesDir(), "models.json");
         contextFile = new File(context.getFilesDir(), "context.json");
         touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
+        int longPressSlop = Math.max(Math.round(touchSlop * 1.5f), dp(18));
+        ballDrag = new BallDrag(touchSlop, longPressSlop);
         ballParams = overlayParams(ballWidth, ballHeight, false);
         ballParams.flags |= WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
         if (Build.VERSION.SDK_INT >= 30) ballParams.setFitInsetsTypes(0);
@@ -764,54 +766,103 @@ final class FloatingConsole {
         openVoiceSession(false);
     }
 
+    enum VoiceLaunchPlan {
+        SWITCH_TO_PTT,
+        ALREADY_PTT,
+        RESUME_OR_UNMUTE_ACTIVE,
+        REQUEST_MICROPHONE_PERMISSION,
+        REQUEST_NOTIFICATION_PERMISSION,
+        START_SERVICE_DIRECT
+    }
+
+    static VoiceLaunchPlan resolveVoiceLaunch(boolean running, boolean alreadyPtt, boolean forcePushToTalk,
+                                              boolean recordAudioGranted, boolean needsNotificationPrompt) {
+        if (running) {
+            if (forcePushToTalk && !alreadyPtt) return VoiceLaunchPlan.SWITCH_TO_PTT;
+            if (alreadyPtt) return VoiceLaunchPlan.ALREADY_PTT;
+            return VoiceLaunchPlan.RESUME_OR_UNMUTE_ACTIVE;
+        }
+        if (!recordAudioGranted) return VoiceLaunchPlan.REQUEST_MICROPHONE_PERMISSION;
+        if (needsNotificationPrompt) return VoiceLaunchPlan.REQUEST_NOTIFICATION_PERMISSION;
+        return VoiceLaunchPlan.START_SERVICE_DIRECT;
+    }
+
     void openVoiceSession(boolean forcePushToTalk) {
         dismissPanel(false);
-        if (VoiceSessionService.isRunning()) {
-            if (forcePushToTalk && !VoiceSessionService.isPushToTalkMode()) {
+        boolean recordAudioGranted = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED;
+        boolean needsNotificationPrompt = Build.VERSION.SDK_INT >= 33
+                && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+                && !context.getSharedPreferences("VoiceSessionActivity", Context.MODE_PRIVATE)
+                .getBoolean("notification_prompted", false);
+        VoiceLaunchPlan plan = resolveVoiceLaunch(
+                VoiceSessionService.isRunning(),
+                VoiceSessionService.isPushToTalkMode(),
+                forcePushToTalk,
+                recordAudioGranted,
+                needsNotificationPrompt);
+        switch (plan) {
+            case SWITCH_TO_PTT:
                 VoiceSessionService.beginPushToTalk(context);
                 notifyUser(label("已切换为按住说话模式 · 按住悬浮球开麦", "Switched to Push-to-Talk · Hold ball to speak"));
-            } else if (VoiceSessionService.isPushToTalkMode()) {
+                return;
+            case ALREADY_PTT:
                 notifyUser(label("当前为按住说话模式 · 按住悬浮球开麦", "Push-to-Talk active · Hold ball to speak"));
-            } else if (VoiceSessionService.isMuted()) {
-                VoiceSessionService.toggleMute(context);
-            }
-            return;
+                return;
+            case RESUME_OR_UNMUTE_ACTIVE:
+                if (VoiceSessionService.isMuted()) VoiceSessionService.toggleMute(context);
+                return;
+            case REQUEST_MICROPHONE_PERMISSION:
+                if (forcePushToTalk) {
+                    notifyUser(label("请先授权麦克风，授权后将自动开启按住说话模式",
+                            "Grant microphone access to start Push-to-Talk"));
+                }
+                launchVoicePermissionActivity(forcePushToTalk);
+                return;
+            case REQUEST_NOTIFICATION_PERMISSION:
+                launchVoicePermissionActivity(forcePushToTalk);
+                return;
+            case START_SERVICE_DIRECT:
+            default:
+                break;
         }
         if (voiceLaunchProbe != null) return;
-        boolean granted = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                && (Build.VERSION.SDK_INT < 33 || context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-                == PackageManager.PERMISSION_GRANTED || context.getSharedPreferences("VoiceSessionActivity", Context.MODE_PRIVATE)
-                .getBoolean("notification_prompted", false));
-        if (granted) {
-            voiceLaunchProbe = () -> {
-                String detail = VoiceSessionService.statusMessage();
-                if (closed || suppressed) {
-                    clearVoiceLaunchProbe();
-                } else if (VoiceSessionService.isRunning()) {
-                    // Once the recognizer is listening, later completion or a manual end cannot trigger a fallback.
-                    if (!detail.startsWith("正在连接语音识别服务")) clearVoiceLaunchProbe();
-                } else {
-                    clearVoiceLaunchProbe();
-                    if (detail.contains("麦克风") && (detail.contains("权限") || detail.contains("授权"))) {
-                        launchVoiceTrampoline(forcePushToTalk);
-                    }
-                }
-            };
-            VoiceSessionService.addListener(voiceLaunchProbe);
-            try {
-                if (forcePushToTalk) VoiceSessionService.beginPushToTalk(context);
-                else VoiceSessionService.begin(context);
-                main.postDelayed(voiceLaunchExpiry, 3800);
-                return;
-            } catch (SecurityException | IllegalStateException ignored) {
+        voiceLaunchProbe = () -> {
+            String detail = VoiceSessionService.statusMessage();
+            if (closed || suppressed) {
                 clearVoiceLaunchProbe();
-                launchVoiceTrampoline(forcePushToTalk);
-                return;
+            } else if (VoiceSessionService.isRunning()) {
+                if (forcePushToTalk && VoiceSessionService.isPushToTalkMode()) {
+                    clearVoiceLaunchProbe();
+                    notifyUser(label("已开启按住说话模式 · 按住悬浮球开麦", "Push-to-Talk active · Hold ball to speak"));
+                } else if (!detail.startsWith("正在连接语音识别服务")) {
+                    // Once the recognizer is listening, later completion or a manual end cannot trigger a fallback.
+                    clearVoiceLaunchProbe();
+                }
+            } else {
+                clearVoiceLaunchProbe();
+                if (detail.contains("麦克风") && (detail.contains("权限") || detail.contains("授权"))) {
+                    launchVoiceTrampoline(forcePushToTalk);
+                }
             }
+        };
+        VoiceSessionService.addListener(voiceLaunchProbe);
+        try {
+            if (forcePushToTalk) VoiceSessionService.beginPushToTalk(context);
+            else VoiceSessionService.begin(context);
+            main.postDelayed(voiceLaunchExpiry, 3800);
+        } catch (SecurityException | IllegalStateException ignored) {
+            clearVoiceLaunchProbe();
+            launchVoiceTrampoline(forcePushToTalk);
         }
+    }
+
+    private void launchVoicePermissionActivity(boolean forcePushToTalk) {
         Intent intent = new Intent(context, VoiceSessionActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
                 | Intent.FLAG_ACTIVITY_MULTIPLE_TASK | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
         intent.putExtra(VoiceSessionActivity.EXTRA_START, true);
+        if (forcePushToTalk) intent.putExtra(VoiceSessionActivity.EXTRA_PTT, true);
         try {
             context.startActivity(intent);
         } catch (ActivityNotFoundException | SecurityException error) {
@@ -845,7 +896,8 @@ final class FloatingConsole {
         boolean micOpen = active && !VoiceSessionService.isMuted() && (!VoiceSessionService.isSpeaking() || VoiceSessionService.audioLevel() >= 0);
         int rms = VoiceSessionService.audioLevel();
         glass.setVoiceState(active, pttMode, micOpen, rms);
-        if (!pttMode) ballDrag.cancelHold();
+        if (!pttMode) ballDrag.cancelPttHoldOnly();
+        else if (tucked) revealDock(true);
         if (ball != null) showTelemetry();
         if (voiceDockReserved == active) return;
         voiceDockReserved = active;
@@ -899,8 +951,12 @@ final class FloatingConsole {
         return !closed && !permissionActivityOpen && !suppressed && !ConsoleActivity.isForeground() && !SettingsActivity.isForeground();
     }
 
+    private boolean canLongPressToEnterPtt() {
+        return canOpen() && ballHost != null && ballHost.getVisibility() == View.VISIBLE;
+    }
+
     private boolean canHoldToListen() {
-        if (!canOpen() || tucked || ballHost == null || ballHost.getVisibility() != View.VISIBLE) return false;
+        if (!canLongPressToEnterPtt() || tucked) return false;
         Rect safe = safeBounds();
         return ballParams.x >= safe.left && ballParams.x + ballWidth <= safe.right;
     }
@@ -1105,29 +1161,41 @@ final class FloatingConsole {
     }
 
     private final class BallDrag implements View.OnTouchListener {
-        private final FloatingButtonTouchStateMachine state = new FloatingButtonTouchStateMachine(touchSlop);
-        private final Runnable hold = () -> {
-            if (state.onLongPressTimeout() && canHoldToListen()) enterPushToTalkMode();
-        };
+        private final FloatingButtonTouchStateMachine state;
+        private final Runnable hold = this::onLongPressHold;
         private float originX;
         private float originY;
         private int fromX;
         private int fromY;
 
+        BallDrag(int dragSlop, int longPressSlop) {
+            this.state = new FloatingButtonTouchStateMachine(dragSlop, longPressSlop);
+        }
+
+        private void onLongPressHold() {
+            if (state.onLongPressTimeout() && canLongPressToEnterPtt()) enterPushToTalkMode();
+        }
+
         private void enterPushToTalkMode() {
-            if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                notifyUser(label("请先从语音菜单授权麦克风，再长按开启按住说话模式。",
-                        "Grant microphone access from the Voice menu before starting Push-to-Talk."));
-                return;
-            }
             clearVoiceLaunchProbe();
             dismissPanel(false);
-            if (ball != null) ball.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            main.removeCallbacks(idle);
+            main.removeCallbacks(tuck);
+            if (tucked) revealDock(true);
+            if (ball != null) {
+                ball.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS,
+                        HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
+            }
             openVoiceSession(true);
-            notifyUser(label("已开启按住说话模式 · 按住悬浮球开麦", "Push-to-Talk active · Hold ball to speak"));
         }
 
         boolean isPressed() { return state.isPressed(); }
+
+        void cancelPttHoldOnly() {
+            if (state.cancelPttHold()) {
+                VoiceSessionService.releasePushToTalk(context, true);
+            }
+        }
 
         void cancelHold() {
             main.removeCallbacks(hold);
@@ -1150,9 +1218,10 @@ final class FloatingConsole {
                     fromX = ballParams.x;
                     fromY = ballParams.y;
                     boolean pttActive = VoiceSessionService.isPushToTalkMode();
+                    boolean canLongPress = canLongPressToEnterPtt();
                     boolean canHold = canHoldToListen() && panel == null;
                     FloatingButtonTouchStateMachine.DownAction downAction = state.onDown(
-                            originX, originY, now, canHoldToListen(), pttActive, canHold);
+                            originX, originY, now, canLongPress, pttActive, canHold);
                     if (downAction == FloatingButtonTouchStateMachine.DownAction.SCHEDULE_LONG_PRESS) {
                         main.postDelayed(hold, PUSH_TO_TALK_HOLD_MS);
                     } else if (downAction == FloatingButtonTouchStateMachine.DownAction.PTT_PRESS) {

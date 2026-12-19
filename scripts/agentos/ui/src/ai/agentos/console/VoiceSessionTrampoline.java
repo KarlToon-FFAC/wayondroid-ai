@@ -8,6 +8,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
+import android.widget.Toast;
 
 public final class VoiceSessionTrampoline extends Activity {
     static final String EXTRA_PTT = "voice_session_ptt";
@@ -39,6 +40,9 @@ public final class VoiceSessionTrampoline extends Activity {
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK
                             | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
             permissions.putExtra(VoiceSessionActivity.EXTRA_START, true);
+            if (getIntent().getBooleanExtra(EXTRA_PTT, false)) {
+                permissions.putExtra(VoiceSessionActivity.EXTRA_PTT, true);
+            }
             startActivity(permissions);
             finishSilently();
             return;
@@ -47,7 +51,11 @@ public final class VoiceSessionTrampoline extends Activity {
         try {
             if (getIntent().getBooleanExtra(EXTRA_PTT, false)) VoiceSessionService.beginPushToTalk(this);
             else VoiceSessionService.begin(this);
-        } catch (SecurityException | IllegalStateException ignored) {
+        } catch (SecurityException | IllegalStateException error) {
+            boolean english = getSharedPreferences("ConsoleActivity", MODE_PRIVATE).getBoolean("english", false);
+            Toast.makeText(this, english
+                    ? "Could not start voice session. Check AgentOS microphone permission."
+                    : "无法启动语音会话，请检查 AgentOS 麦克风权限。", Toast.LENGTH_LONG).show();
             finishSilently();
         }
     }

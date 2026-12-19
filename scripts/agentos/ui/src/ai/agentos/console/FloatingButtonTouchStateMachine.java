@@ -55,6 +55,7 @@ final class FloatingButtonTouchStateMachine {
     }
 
     private final float touchSlop;
+    private final float longPressSlop;
     private boolean pressed;
     private boolean moved;
     private boolean longPressArmed;
@@ -66,8 +67,16 @@ final class FloatingButtonTouchStateMachine {
     private long downTimeMs;
 
     FloatingButtonTouchStateMachine(float touchSlop) {
-        this.touchSlop = Math.max(1f, touchSlop);
+        this(touchSlop, touchSlop);
     }
+
+    FloatingButtonTouchStateMachine(float touchSlop, float longPressSlop) {
+        this.touchSlop = Math.max(1f, touchSlop);
+        this.longPressSlop = Math.max(this.touchSlop, longPressSlop);
+    }
+
+    float getTouchSlop() { return touchSlop; }
+    float getLongPressSlop() { return longPressSlop; }
 
     boolean isPressed() { return pressed; }
     boolean isPttHolding() { return pttHolding; }
@@ -116,7 +125,8 @@ final class FloatingButtonTouchStateMachine {
         if (moved) {
             return MoveAction.DRAG;
         }
-        if (Math.hypot(dx, dy) < touchSlop) {
+        float activeSlop = longPressArmed ? longPressSlop : touchSlop;
+        if (Math.hypot(dx, dy) < activeSlop) {
             return MoveAction.NONE;
         }
         if (pttHolding) {
@@ -180,6 +190,19 @@ final class FloatingButtonTouchStateMachine {
             return CancelAction.SNAP_DRAG;
         }
         return CancelAction.NONE;
+    }
+
+    /**
+     * Cancels only an active PTT hold without disturbing an armed non-PTT long-press or drag.
+     * Returns true if mic must be muted.
+     */
+    boolean cancelPttHold() {
+        if (!pttHolding) {
+            return false;
+        }
+        pttHolding = false;
+        pointerCancelled = true;
+        return true;
     }
 
     /** Force-resets state (e.g. overlay detached, suppressed, or window focus lost). Returns true if mic must be muted. */

@@ -25,6 +25,7 @@ import android.widget.TextView;
 
 public final class VoiceSessionActivity extends Activity {
     public static final String EXTRA_START = "start_voice_session";
+    public static final String EXTRA_PTT = "start_voice_session_ptt";
     static final String EXTRA_TRAMPOLINE = "voice_session_trampoline";
     private static final int MICROPHONE = 31;
     private static final int NOTIFICATIONS = 32;
@@ -38,6 +39,7 @@ public final class VoiceSessionActivity extends Activity {
         else render();
     };
     private boolean startRequested;
+    private boolean startPushToTalk;
     private boolean requestingPermission;
     private boolean resumed;
     private boolean english;
@@ -62,6 +64,7 @@ public final class VoiceSessionActivity extends Activity {
         super.onCreate(state);
         english = getSharedPreferences("ConsoleActivity", MODE_PRIVATE).getBoolean("english", false);
         startRequested = state == null && getIntent().getBooleanExtra(EXTRA_START, false) && !VoiceSessionService.isRunning();
+        startPushToTalk = state == null && getIntent().getBooleanExtra(EXTRA_PTT, false);
         if (trampoline) {
             setContentView(new View(this));
             if (!startRequested) finish();
@@ -206,7 +209,8 @@ public final class VoiceSessionActivity extends Activity {
         startRequested = false;
         try {
             if (trampoline) trampolineStarted = true;
-            VoiceSessionService.begin(this);
+            if (startPushToTalk) VoiceSessionService.beginPushToTalk(this);
+            else VoiceSessionService.begin(this);
             if (trampoline) new Handler(Looper.getMainLooper()).postDelayed(this::finish, 4500);
         } catch (SecurityException | IllegalStateException error) {
             localError = local("无法启动麦克风会话，请检查内嵌系统权限。", "Could not start the microphone session. Check the Guest permissions.");
