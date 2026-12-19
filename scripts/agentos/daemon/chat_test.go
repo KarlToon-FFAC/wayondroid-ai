@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCodexEventTranscript(t *testing.T) {
@@ -79,5 +80,47 @@ func TestUnphasedFinalAndOversizedToolData(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(chat.dir, "chat.jsonl"))
 	if err != nil || !strings.Contains(string(data), `"role":"assistant","text":"完成"`) || strings.Contains(string(data), "qqq") {
 		t.Fatalf("invalid bounded event handling: %q %v", data, err)
+	}
+}
+
+func TestScreenshotToolCompletionTiming(t *testing.T) {
+	chat := &transcript{dir: t.TempDir()}
+	events := newCodexEvents(chat)
+	now := time.Now()
+	shot := codexItem{Type: "mcpToolCall", ID: "shot", Server: "agentos", Tool: "screenshot"}
+	events.appServerItem("item/started", shot, now)
+	events.appServerItem("item/started", shot, now.Add(100*time.Millisecond))
+	shot.Status = "completed"
+	events.appServerItem("item/completed", shot, now.Add(472*time.Millisecond))
+
+	// A newer Codex build can report an exact duration even if the start
+	// notification was absent. Its field takes precedence over local timing.
+	elapsed := int64(81)
+	shot.ID = "exact"
+	shot.DurationMS = &elapsed
+	events.appServerItem("item/completed", shot, now)
+
+	shot.ID = "no-start"
+	shot.DurationMS = nil
+	events.appServerItem("item/completed", shot, now)
+	shot.ID = "failed"
+	shot.Status = "failed"
+	shot.DurationMS = &elapsed
+	events.appServerItem("item/completed", shot, now)
+
+	want := []chatRecord{
+		{Role: "tool", Text: "截图工具完成 · 472 毫秒", Status: "completed"},
+		{Role: "tool", Text: "截图工具完成 · 81 毫秒", Status: "completed"},
+		{Role: "tool", Text: "截图工具完成", Status: "completed"},
+		{Role: "tool", Text: "获取内嵌系统截图", Status: "failed"},
+	}
+	if len(chat.records) != len(want) {
+		t.Fatalf("duplicate or missing tool records: %+v", chat.records)
+	}
+	for i, record := range chat.records {
+		record.ID = ""
+		if record != want[i] {
+			t.Errorf("record %d: got %+v, want %+v", i, record, want[i])
+		}
 	}
 }

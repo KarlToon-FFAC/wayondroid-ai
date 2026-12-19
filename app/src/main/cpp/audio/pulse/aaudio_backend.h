@@ -7,10 +7,9 @@
 
 namespace vine::pa {
 
-// Streams on the host through AAudio. A stream AAudio can't open (a
-// format it lacks, no microphone permission) runs on a clock instead:
-// played audio is dropped, captured audio is silence. A disconnected
-// stream (output device changed) is reopened.
+// Streams on the host through AAudio. Capture emits clock-paced silence
+// while audio is unavailable and retries supported streams in the background.
+// Unsupported streams use the clock backend. Disconnected output is reopened.
 class AAudioBackend : public Backend {
 public:
     explicit AAudioBackend(std::function<void(const std::string&)> log) : log_(std::move(log)) {}

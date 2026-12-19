@@ -7,6 +7,7 @@ import android.media.MediaRecorder;
 import android.media.audiofx.AcousticEchoCanceler;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.speech.SpeechRecognizer;
 import android.util.Log;
 import org.json.JSONObject;
@@ -163,15 +164,15 @@ final class MandarinStream {
             String previous = "";
             boolean started = false;
             int above = 0;
-            int zeroFrames = 0;
             while (!closed && finalSink == null) {
                 int n = audio.read(samples, 0, samples.length);
                 if (closed || (n <= 0 && finalSink != null)) break;
-                if (n <= 0) throw new IOException("Audio input stopped");
-                if (realtime != null) {
-                    long firstTime = System.nanoTime() - (long) n * 1_000_000_000L / 16_000;
-                    realtime.accept(samples, n, firstTime, echoCanceler != null, microphoneGeneration);
+                if (n < 0) throw new IOException("Audio input stopped");
+                if (n == 0) {
+                    SystemClock.sleep(20);
+                    continue;
                 }
+                long capturedAt = System.nanoTime();
                 if (wakeOnly) {
                     String data = decode(decoder, samples, n);
                     if (data == null) throw new IOException("Audio decode failed");
@@ -185,10 +186,14 @@ final class MandarinStream {
                 for (int i = 0; i < n; ++i) sum += (double) samples[i] * samples[i];
                 double rms = Math.sqrt(sum / n);
                 float volume = (float) Math.max(-2, Math.min(12, 4 * Math.log10(Math.max(1, rms) / 12.0)));
-                post(() -> sink.onAudioLevel(volume));
+                boolean signal = sum > 0;
+                // Measure the recorder before software echo cancellation can change the same buffer.
+                if (realtime != null) {
+                    long firstTime = capturedAt - (long) n * 1_000_000_000L / 16_000;
+                    realtime.accept(samples, n, firstTime, echoCanceler != null, microphoneGeneration);
+                }
+                post(() -> sink.onPcmLevel(volume, signal));
                 if (decoder == 0) continue;
-                zeroFrames = sum == 0 ? zeroFrames + n : 0;
-                if (zeroFrames == 64000) post(() -> sink.onPartialTranscript("未收到声音，请检查麦克风"));
                 if (!started) {
                     above = rms > 270 ? above + 1 : 0;
                     if (above >= 2) { started = true; post(sink::onSpeechDetected); }
@@ -258,7 +263,9 @@ final class MandarinStream {
         try {
             if (AcousticEchoCanceler.isAvailable()) {
                 effect = AcousticEchoCanceler.create(audio.getAudioSessionId());
-                if (effect != null && effect.setEnabled(true) == AcousticEchoCanceler.SUCCESS) return effect;
+                if (effect != null && effect.setEnabled(true) == AcousticEchoCanceler.SUCCESS && effect.getEnabled()) {
+                    return effect;
+                }
             }
         } catch (RuntimeException ignored) { }
         if (effect != null) effect.release();

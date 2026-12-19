@@ -26,11 +26,7 @@ type realtimeNotification struct {
 	Role     string       `json:"role"`
 	Delta    string       `json:"delta"`
 	Text     string       `json:"text"`
-	Item     struct {
-		Type   string `json:"type"`
-		Server string `json:"server"`
-		Tool   string `json:"tool"`
-	} `json:"item"`
+	Item     codexItem    `json:"item"`
 }
 
 func publishRealtimeWork(dir, sessionID string, running bool) {
@@ -277,7 +273,7 @@ func runRealtimeCodex(ctx context.Context, awaitPeer func() (realtimePeer, error
 				events.accept(codexEvent{Type: "turn.started"})
 			case "item/started", "item/completed":
 				if events != nil && note.TurnID == activeTurn {
-					events.appServerItem(packet)
+					events.appServerItem(packet.Method, note.Item, packet.observedAt)
 				}
 			case "thread/tokenUsage/updated":
 				if activeTurn != "" && note.TurnID == activeTurn {

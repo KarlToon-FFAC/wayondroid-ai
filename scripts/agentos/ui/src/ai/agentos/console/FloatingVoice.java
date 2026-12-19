@@ -17,6 +17,7 @@ final class FloatingVoice implements RecognitionListener {
         void onListening();
         default void onSpeechDetected() { }
         default void onAudioLevel(float rms) { }
+        default void onPcmLevel(float rms, boolean signal) { onAudioLevel(rms); }
         default void onPartialTranscript(String text) { }
         void onTranscribing();
         void onResult(String text);

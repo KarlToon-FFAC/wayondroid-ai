@@ -236,6 +236,33 @@ type previewSum struct {
 	r, g, b, a uint64
 }
 
+// filterPackedRow uses the same 16-bit premultiplied values as RGBA64At,
+// reading one validated span directly from the underlying 8-bit pixels.
+func filterPackedRow(row []previewSum, spans []previewSpan, pixels []byte, straightAlpha bool) {
+	for x, cols := range spans {
+		var value previewSum
+		span := pixels[4*cols.start : 4*(cols.end+1)]
+		for sx := cols.start; sx <= cols.end; sx++ {
+			r, g, b, a := uint64(span[0]), uint64(span[1]), uint64(span[2]), uint64(span[3])
+			weight := cols.weight(sx, len(row))
+			if straightAlpha && a != 255 {
+				alpha := a * 257
+				value.r += (r * alpha / 255) * weight
+				value.g += (g * alpha / 255) * weight
+				value.b += (b * alpha / 255) * weight
+			} else {
+				factor := weight * 257
+				value.r += r * factor
+				value.g += g * factor
+				value.b += b * factor
+			}
+			value.a += a * 257 * weight
+			span = span[4:]
+		}
+		row[x] = value
+	}
+}
+
 func scalePreview(ctx context.Context, source image.RGBA64Image, crop image.Rectangle, size image.Point) (*image.NRGBA, error) {
 	dst := image.NewNRGBA(image.Rectangle{Max: size})
 	horizontal := previewSpans(crop.Dx(), size.X)
@@ -243,6 +270,19 @@ func scalePreview(ctx context.Context, source image.RGBA64Image, crop image.Rect
 	row := make([]previewSum, size.X)
 	sums := make([]previewSum, size.X)
 	lastRow := -1
+	var packed []byte
+	var lastPackedRow []byte
+	var stride int
+	var straightAlpha bool
+	if crop.In(source.Bounds()) {
+		switch src := source.(type) {
+		case *image.RGBA:
+			packed, stride = src.Pix[src.PixOffset(crop.Min.X, crop.Min.Y):], src.Stride
+		case *image.NRGBA:
+			packed, stride = src.Pix[src.PixOffset(crop.Min.X, crop.Min.Y):], src.Stride
+			straightAlpha = true
+		}
+	}
 	// Each destination pixel covers crop.Dx()*crop.Dy() units in the
 	// integer coordinate system used by the horizontal and vertical spans.
 	fullAlpha := uint64(crop.Dx()) * uint64(crop.Dy()) * 65535
@@ -253,17 +293,27 @@ func scalePreview(ctx context.Context, source image.RGBA64Image, crop image.Rect
 				return nil, err
 			}
 			if sy != lastRow {
-				for x, cols := range horizontal {
-					var value previewSum
-					for sx := cols.start; sx <= cols.end; sx++ {
-						weight := cols.weight(sx, size.X)
-						pixel := source.RGBA64At(crop.Min.X+sx, crop.Min.Y+sy)
-						value.r += uint64(pixel.R) * weight
-						value.g += uint64(pixel.G) * weight
-						value.b += uint64(pixel.B) * weight
-						value.a += uint64(pixel.A) * weight
+				if packed != nil {
+					input := packed[sy*stride : sy*stride+4*crop.Dx()]
+					// Flat regions and repeated UI rows have identical
+					// horizontal sums. Reuse them across source rows.
+					if !bytes.Equal(input, lastPackedRow) {
+						filterPackedRow(row, horizontal, input, straightAlpha)
+						lastPackedRow = input
 					}
-					row[x] = value
+				} else {
+					for x, cols := range horizontal {
+						var value previewSum
+						for sx := cols.start; sx <= cols.end; sx++ {
+							weight := cols.weight(sx, size.X)
+							pixel := source.RGBA64At(crop.Min.X+sx, crop.Min.Y+sy)
+							value.r += uint64(pixel.R) * weight
+							value.g += uint64(pixel.G) * weight
+							value.b += uint64(pixel.B) * weight
+							value.a += uint64(pixel.A) * weight
+						}
+						row[x] = value
+					}
 				}
 				lastRow = sy
 			}

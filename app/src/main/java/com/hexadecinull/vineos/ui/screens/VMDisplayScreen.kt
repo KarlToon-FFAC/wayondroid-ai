@@ -38,6 +38,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Square
@@ -123,6 +124,7 @@ fun VMDisplayScreen(instanceId: String, onBack: () -> Unit, modifier: Modifier =
     var stationLoaded by remember(station) { mutableStateOf<Boolean?>(null) }
     var stationSaving by remember(station) { mutableStateOf(false) }
     var clipboardDialogOpen by remember(instanceId, clipboardAvailable) { mutableStateOf(false) }
+    var microphoneOpen by remember(instanceId, inPip, vm.status) { mutableStateOf(false) }
     var clipboardJob by remember(instanceId, clipboardAvailable) { mutableStateOf<Job?>(null) }
 
     LaunchedEffect(station, stationLoadRequest, clipboardDialogOpen) {
@@ -301,6 +303,9 @@ fun VMDisplayScreen(instanceId: String, onBack: () -> Unit, modifier: Modifier =
                 onBack = vm::pressBack,
                 onHome = vm::pressHome,
                 onRecents = vm::pressRecents,
+                onMic = if (!inPip && vm.status == VMStatus.RUNNING) {
+                    { microphoneOpen = true }
+                } else null,
                 onClipboard = if (clipboardAvailable) {
                     { if (clipboardJob == null) clipboardDialogOpen = true }
                 } else {
@@ -339,6 +344,9 @@ fun VMDisplayScreen(instanceId: String, onBack: () -> Unit, modifier: Modifier =
             onClose = onBack,
         )
 
+        if (microphoneOpen) {
+            GuestMicDialog(instanceId) { microphoneOpen = false }
+        }
         if (clipboardAvailable && clipboardDialogOpen) {
             GuestClipboardDialog(
                 items = station.items,
@@ -542,6 +550,7 @@ private fun GuestControls(
     onRecents: () -> Unit,
     onExit: () -> Unit,
     onStop: () -> Unit,
+    onMic: (() -> Unit)? = null,
     onClipboard: (() -> Unit)? = null,
     onPip: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
@@ -556,6 +565,9 @@ private fun GuestControls(
         ControlButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
         ControlButton(onHome) { Icon(Icons.Filled.Home, contentDescription = "Home") }
         ControlButton(onRecents) { Icon(Icons.Filled.Square, contentDescription = "Recents") }
+        if (onMic != null) {
+            ControlButton(onMic) { Icon(Icons.Filled.Mic, contentDescription = "麦克风与输入电平") }
+        }
         if (onClipboard != null) {
             ControlButton(onClipboard) { Icon(Icons.Filled.ContentPaste, contentDescription = "剪贴板中转站") }
         }

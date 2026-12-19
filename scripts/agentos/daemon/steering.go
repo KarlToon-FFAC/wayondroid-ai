@@ -354,6 +354,7 @@ func (task *steeringTask) playTurn(rpc steeringRPC, thread steeringThread, model
 				ThreadID string       `json:"threadId"`
 				TurnID   string       `json:"turnId"`
 				Turn     steeringTurn `json:"turn"`
+				Item     codexItem    `json:"item"`
 			}
 			if json.Unmarshal(packet.Params, &note) != nil || note.ThreadID != threadID {
 				continue
@@ -384,7 +385,7 @@ func (task *steeringTask) playTurn(rpc steeringRPC, thread steeringThread, model
 				events.accept(codexEvent{Type: "turn.completed"})
 			case "item/started", "item/completed":
 				if note.TurnID == turnID || turnID == "" {
-					events.appServerItem(packet)
+					events.appServerItem(packet.Method, note.Item, packet.observedAt)
 				}
 			}
 		}

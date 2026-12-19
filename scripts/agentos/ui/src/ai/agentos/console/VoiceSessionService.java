@@ -95,6 +95,8 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
     private final Runnable refreshRealtimeCaption = this::refreshRealtimeCaption;
     private final Runnable systemFinalize = () -> finishDrain("");
     private final Runnable deliveryTimeout = () -> finishDelivery("送达未确认，请重试");
+    private final VoiceInputSignal inputSignal = new VoiceInputSignal();
+    private final Runnable checkInputSignal = this::refreshInputSignal;
     private final Runnable checkMeter = () -> {
         if (this.active && !muted && SystemClock.uptimeMillis() - this.lastMeterAt >= 1400) {
             audioLevel = -1;
@@ -103,6 +105,7 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
         }
     };
     private final Runnable meterIdle = () -> {
+        this.pendingAudioPeak = 0;
         if (this.active && audioLevel > 0) {
             audioLevel = 0;
             changed();
@@ -150,6 +153,8 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
     private String synthesized = "";
     private boolean headsetBargeIn;
     private boolean playbackRound;
+    private boolean inputMissing;
+    private int pendingAudioPeak;
     private long echoGuardUntil;
     private long lastMeterAt;
     private long sentAt;
@@ -182,6 +187,7 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
         return speaking || (isRealtimeActive() && service.realtime.playingReply());
     }
     static boolean cloudConnecting() { return isRealtimeActive() && !service.realtimeReady; }
+    static boolean microphoneSignalMissing() { return service != null && service.inputMissing; }
     public static String statusMessage() { return message; }
     public static String partialTranscript() { return partial; }
     public static String receiptMessage() { return receipt; }
@@ -611,6 +617,7 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
 
     @Override public void onRealtimeReplyStarted(RealtimeAudio audio, long generation) {
         if (!currentCaptionGeneration(audio, generation)) return;
+        if (inputMissing) refreshInputSignal();
         captionPriority.playbackStarted(generation, SystemClock.uptimeMillis());
         refreshRealtimeCaption();
     }
@@ -815,6 +822,9 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
         playbackRound = speaking;
         main.removeCallbacks(checkMeter);
         main.postDelayed(checkMeter, 1400);
+        pendingAudioPeak = 0;
+        inputSignal.start(SystemClock.uptimeMillis());
+        refreshInputSignal();
         if (realtime != null || !offlineDisabled) {
             localStream = new MandarinStream(this, this, realtime);
             localStream.start();
@@ -830,6 +840,7 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
 
     private void closeRecognition() {
         main.removeCallbacks(listen);
+        stopInputSignal();
         if (localStream != null) {
             localStream.close();
             localStream = null;
@@ -852,6 +863,7 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
     }
 
     @Override public void onSpeechDetected() {
+        noteInputSignal(SystemClock.uptimeMillis());
         if (speaking && playbackRound && headsetBargeIn) {
             if (verifiedHeadsetRoute()) stopPlayback(true);
             else checkPlaybackRoute();
@@ -866,13 +878,25 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
     }
 
     @Override public void onAudioLevel(float rms) {
+        updateInputLevel(rms, rms > -2f);
+    }
+
+    @Override public void onPcmLevel(float rms, boolean signal) {
+        updateInputLevel(rms, signal);
+    }
+
+    private void updateInputLevel(float rms, boolean signal) {
         if (!running || muted || speaking && !headsetBargeIn) return;
         long now = SystemClock.uptimeMillis();
+        if (signal) noteInputSignal(now);
+        int level = Math.max(0, Math.min(100, Math.round((rms + 2f) * 100 / 14f)));
+        pendingAudioPeak = Math.max(pendingAudioPeak, level);
         if (now - lastMeterAt < 90) return;
         lastMeterAt = now;
         main.removeCallbacks(meterIdle);
         main.postDelayed(meterIdle, 380);
-        int level = Math.max(0, Math.min(100, Math.round((rms + 2f) * 100 / 14f)));
+        level = pendingAudioPeak;
+        pendingAudioPeak = 0;
         if (level != audioLevel || meterUnavailable) {
             audioLevel = level;
             meterUnavailable = false;
@@ -890,6 +914,7 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
     }
 
     @Override public void onTranscribing() {
+        if (recognizer != null) stopInputSignal();
         if (running && !speaking) setStatus("正在识别语音…");
     }
 
@@ -900,6 +925,7 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
             return;
         }
         if (!running || muted || realtime != null || text.trim().isEmpty()) return;
+        if (localStream == null) stopInputSignal();
         recognizer = null;
         main.removeCallbacks(checkPartial);
         if (partial.isEmpty()) partialUnavailable = true;
@@ -944,6 +970,7 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
             return;
         }
         if (!running || muted) return;
+        stopInputSignal();
         if (realtime != null) {
             finish("无法读取麦克风，ChatGPT 实时语音已结束", true);
             return;
@@ -1080,13 +1107,42 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
     }
 
     private void clearListeningFeedback() {
+        stopInputSignal();
         main.removeCallbacks(checkMeter);
         main.removeCallbacks(checkPartial);
         main.removeCallbacks(meterIdle);
         partial = "";
         audioLevel = -1;
+        pendingAudioPeak = 0;
         meterUnavailable = false;
         partialUnavailable = false;
+    }
+
+    private void noteInputSignal(long now) {
+        inputSignal.receivedSignal(now);
+        if (inputMissing) refreshInputSignal();
+    }
+
+    private void stopInputSignal() {
+        inputSignal.stop();
+        refreshInputSignal();
+    }
+
+    private void refreshInputSignal() {
+        main.removeCallbacks(checkInputSignal);
+        long now = SystemClock.uptimeMillis();
+        boolean missing = inputSignal.missing(now);
+        boolean show = missing && running && !muted && !isSpeaking();
+        if (inputMissing != show) {
+            inputMissing = show;
+            changed();
+        }
+        long deadline = inputSignal.deadline();
+        if (deadline != Long.MAX_VALUE && !missing) {
+            main.postAtTime(checkInputSignal, deadline);
+        } else if (missing && isSpeaking()) {
+            main.postDelayed(checkInputSignal, 250);
+        }
     }
 
     private static final class Instruction {

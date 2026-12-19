@@ -16,6 +16,7 @@ public final class RealtimeEchoProcessorTest {
         detectsOverlappingUserSpeechAndPreservesIt();
         detectsSpeechWithPlatformEchoCancellation();
         rejectsBackgroundNoiseAndRearmsAfterPause();
+        rejectsDigitalSilenceAndResetsSpeechOnset();
         System.out.println("PASS: echo rejection, adaptive subtraction, duplex barge-in, and onset rearming");
     }
 
@@ -80,6 +81,16 @@ public final class RealtimeEchoProcessorTest {
         check(!test.process(22, test.microphone(22, .38, 0, 145), true, true), "quiet window triggered");
         check(!test.process(23, test.microphone(23, .38, 2_000, 0), true, true), "rearm triggered early");
         check(test.process(24, test.microphone(24, .38, 2_000, 0), true, true), "onset failed to rearm");
+    }
+
+    private static void rejectsDigitalSilenceAndResetsSpeechOnset() {
+        Fixture test = new Fixture();
+        check(!test.process(12, test.microphone(12, 0, 2_000, 0), true, true), "speech onset was too early");
+        short[] silence = new short[WINDOW];
+        check(!test.process(13, silence, true, true), "zero PCM interrupted playback");
+        check(rms(silence) == 0, "echo removal changed a zero PCM frame");
+        check(!test.process(14, test.microphone(14, 0, 2_000, 0), true, true), "zero PCM retained a prior onset");
+        check(test.process(15, test.microphone(15, 0, 2_000, 0), true, true), "speech after silence did not interrupt");
     }
 
     private static double rms(short[] input) {

@@ -164,6 +164,7 @@ final class FloatingSessionControls {
         boolean showAssistant = !cloud && now < assistantUntil;
         String line = showCloudCaption ? cloudCaption.text : showTranscript ? lastTranscript
                 : showReceipt ? stripReceiptMarker(lastReceipt) : showAssistant ? assistantCaption : "";
+        boolean showInputWarning = line.isEmpty() && !muted && !speaking && VoiceSessionService.microphoneSignalMissing();
         String mode = pttMode
                 ? (pttHolding && !muted
                         ? local("按住说话 · 收音中", "PTT · Speaking")
@@ -172,7 +173,8 @@ final class FloatingSessionControls {
                 ? local("云端连接中", "Connecting")
                 : cloud ? local("云端语音", "Cloud voice")
                 : VoiceSessionService.isHoldToTalk() && RealtimeAudio.enabled(context) ? local("本地收音", "Local voice") : "";
-        if (!mode.isEmpty() && !showCloudCaption) line = line.isEmpty() ? mode : mode + " · " + line;
+        if (showInputWarning) line = local("语音已开启，未收到麦克风声音", "Voice on · No microphone sound");
+        else if (!mode.isEmpty() && !showCloudCaption) line = line.isEmpty() ? mode : mode + " · " + line;
         boolean showCaption = !line.isEmpty();
         caption.setVisibility(showCaption ? View.VISIBLE : View.GONE);
         if (showCaption) {
@@ -182,14 +184,14 @@ final class FloatingSessionControls {
             if (caption.getEllipsize() != overflow) caption.setEllipsize(overflow);
             setText(caption, line);
             boolean userCaption = showCloudCaption ? cloudCaption.user : showTranscript || showReceipt;
-            caption.setTextColor(userCaption ? SOFT_AMBER : ASSISTANT_BLUE);
+            caption.setTextColor(showInputWarning ? PAPER : userCaption ? SOFT_AMBER : ASSISTANT_BLUE);
             caption.setContentDescription(showCloudCaption
                     ? (cloudCaption.user ? local("你 · ", "You · ") : local("助手 · ", "Assistant · ")) + cloudCaption.text
                     : line);
         }
         actions.setVisibility(manualExpansion ? View.VISIBLE : View.GONE);
         glyph.getLayoutParams().width = showCaption || manualExpansion ? dp(60) : -1;
-        animateWidth(capsuleWidth(showCaption, manualExpansion));
+        animateWidth(capsuleWidth(showCaption, manualExpansion, showInputWarning));
         String label = muted ? local("麦克风已静音", "Microphone muted")
                 : speaking ? local("正在朗读", "Speaking") : local("语音会话", "Voice session");
         if (!mode.isEmpty()) label = mode + " · " + label;
@@ -239,7 +241,7 @@ final class FloatingSessionControls {
                 view -> VoiceSessionService.interruptSpeech(context));
         action(local("结束", "End"), 0xffffa99e, view -> VoiceSessionService.end(context));
 
-        WindowManager.LayoutParams params = new WindowManager.LayoutParams(capsuleWidth(false, false), dp(34),
+        WindowManager.LayoutParams params = new WindowManager.LayoutParams(capsuleWidth(false, false, false), dp(34),
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN | WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
@@ -292,10 +294,10 @@ final class FloatingSessionControls {
         layout = null;
     }
 
-    private int capsuleWidth(boolean hasCaption, boolean withControls) {
+    private int capsuleWidth(boolean hasCaption, boolean withControls, boolean inputWarning) {
         int screen = context.getResources().getDisplayMetrics().widthPixels;
         if (Build.VERSION.SDK_INT >= 30) screen = windows.getCurrentWindowMetrics().getBounds().width();
-        int width = withControls ? (hasCaption ? 314 : 194) : hasCaption ? 250 : 110;
+        int width = withControls ? (hasCaption ? 314 : 194) : inputWarning ? 280 : hasCaption ? 250 : 110;
         return Math.max(dp(80), Math.min(dp(width), screen - dp(20)));
     }
 

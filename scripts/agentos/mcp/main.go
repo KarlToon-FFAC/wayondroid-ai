@@ -38,7 +38,7 @@ type rpcError struct {
 type content struct {
 	Type     string `json:"type"`
 	Text     string `json:"text,omitempty"`
-	Data     string `json:"data,omitempty"`
+	Data     []byte `json:"data,omitempty"` // encoding/json emits standard Base64 directly.
 	MIMEType string `json:"mimeType,omitempty"`
 }
 
@@ -63,6 +63,7 @@ func main() {
 
 func serve(ctx context.Context, in io.Reader, out io.Writer, guest guest) error {
 	guest.frame = &screenFrame{}
+	guest.timing = &captureTiming{dir: guest.a11yDirectory}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	pending := newPendingRequests()
@@ -103,8 +104,10 @@ func serve(ctx context.Context, in io.Reader, out io.Writer, guest guest) error 
 			pending.finish(message)
 			if res != nil {
 				if err := encoder.Encode(res); err != nil {
+					guest.timing.finish(false)
 					return err
 				}
+				guest.timing.finish(true)
 			}
 		}
 	}

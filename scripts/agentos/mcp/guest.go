@@ -25,6 +25,7 @@ const (
 )
 
 type guest struct {
+	timing        *captureTiming
 	frame         *screenFrame
 	directory     string
 	a11yDirectory string
@@ -74,6 +75,7 @@ func (g guest) callWithText(ctx context.Context, name string, args map[string]in
 	defer cancel()
 	switch name {
 	case "screenshot":
+		g.timing.begin()
 		data, frame, err := g.capture(ctx, args["original"] == 1)
 		if err != nil {
 			return content{}, err
@@ -81,7 +83,8 @@ func (g guest) callWithText(ctx context.Context, name string, args map[string]in
 		if g.frame != nil {
 			*g.frame = frame
 		}
-		return content{Type: "image", MIMEType: "image/png", Data: base64.StdEncoding.EncodeToString(data)}, nil
+		g.timing.ready(len(data))
+		return content{Type: "image", MIMEType: "image/png", Data: data}, nil
 	case "tap", "swipe":
 		mapped, err := g.screenActions(name, parsedArguments{numbers: args})
 		if err != nil {
@@ -273,6 +276,9 @@ func runAndroid(ctx context.Context, limit int, name string, args ...string) ([]
 		"LD_LIBRARY_PATH=/apex/com.android.i18n/lib64:/apex/com.android.art/lib64:/apex/com.android.runtime/lib64:/system/lib64",
 	)
 	stdout := limitedBuffer{limit: limit}
+	if name == "screencap" && len(args) == 0 && limit > 0 && limit <= rawLimit {
+		stdout.buffer.Grow(limit)
+	}
 	stderr := limitedBuffer{limit: 4096}
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

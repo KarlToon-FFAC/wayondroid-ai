@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
 	"image"
 )
 
@@ -27,7 +28,13 @@ func readablePreview(ctx context.Context, src image.RGBA64Image, crop image.Rect
 		copy(row, out)
 		next := dst.Pix[(y+1)*stride : (y+2)*stride]
 		for x := 4; x < stride-4; x += 4 {
-			if row[x+3] != 255 || row[x-1] != 255 || row[x+7] != 255 || prev[x+3] != 255 || next[x+3] != 255 {
+			center := binary.LittleEndian.Uint32(row[x:])
+			left := binary.LittleEndian.Uint32(row[x-4:])
+			right := binary.LittleEndian.Uint32(row[x+4:])
+			above := binary.LittleEndian.Uint32(prev[x:])
+			below := binary.LittleEndian.Uint32(next[x:])
+			if (center&left&right&above&below)>>24 != 255 ||
+				(center == left && center == right && center == above && center == below) {
 				continue
 			}
 			for i := x; i < x+3; i++ {

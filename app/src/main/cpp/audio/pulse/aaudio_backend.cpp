@@ -18,6 +18,10 @@ namespace {
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 using SetPreset = void (*)(AAudioStreamBuilder*, int32_t);
+constexpr auto kFirstRetry = 250ms;
+constexpr auto kMaxRetry = 8000ms;
+
+enum class CaptureMode { preferred, automatic, default_input };
 
 CaptureActivity& capture_activity() {
     static CaptureActivity activity;
@@ -45,17 +49,22 @@ public:
         }
         cv_.notify_all();
         if (supervisor_.joinable()) supervisor_.join();
+        health_.state.store(CaptureState::opening, std::memory_order_relaxed);
         close_stream();
         silence_.reset();
-        if (capture_active_) capture_activity().remove();
+        if (input_) capture_activity().remove(health_);
     }
 
     bool start() {
         if (input_) {
-            capture_activity().add();
-            capture_active_ = true;
-            route_ = read_capture_route();
-            if (!open_capture()) return false;
+            capture_activity().add(health_);
+            // Keep the guest's blocking reads paced even if AAudio's open or
+            // close hangs, or the device starts without delivering callbacks.
+            silence_ = ClockBackend{}.open_input(ss_, [this](const uint8_t* data, size_t bytes) {
+                const auto last = health_.last_frame_ms.load(std::memory_order_acquire);
+                if (health_.state.load(std::memory_order_relaxed) != CaptureState::live ||
+                    last == 0 || capture_time_ms() - last > 120) push_(data, bytes);
+            });
             supervisor_ = std::thread([this] { supervise_capture(); });
         } else {
             if (!open_stream(AAUDIO_UNSPECIFIED, nullptr)) return false;
@@ -68,14 +77,24 @@ private:
     static aaudio_data_callback_result_t on_data(AAudioStream*, void* user, void* audio, int32_t frames) {
         auto* d = static_cast<AAudioDevice*>(user);
         if (frames <= 0) return AAUDIO_CALLBACK_RESULT_CONTINUE;
-        if (d->input_ && d->ss_.format == kS32le) {
-            push_mono_s32(static_cast<const int16_t*>(audio), static_cast<size_t>(frames),
-                          d->ss_.channels, d->push_);
-            return AAUDIO_CALLBACK_RESULT_CONTINUE;
+        const auto count = static_cast<size_t>(frames);
+        if (d->input_) {
+            if (d->health_.state.load(std::memory_order_relaxed) != CaptureState::live)
+                return AAUDIO_CALLBACK_RESULT_CONTINUE;
+            const auto format = d->ss_.format;
+            const size_t samples = count * (format == kS32le ? 1 : d->ss_.channels);
+            const int peak = format == kFloat32le
+                ? float_peak(static_cast<const float*>(audio), samples)
+                : pcm16_peak(static_cast<const int16_t*>(audio), samples);
+            d->health_.frames(peak, capture_time_ms());
+            if (format == kS32le) {
+                push_mono_s32(static_cast<const int16_t*>(audio), count, d->ss_.channels, d->push_);
+            } else {
+                d->push_(static_cast<const uint8_t*>(audio), count * frame_size(d->ss_));
+            }
+        } else {
+            d->pull_(static_cast<uint8_t*>(audio), count * frame_size(d->ss_));
         }
-        const size_t bytes = (size_t)frames * frame_size(d->ss_);
-        if (d->input_) d->push_(static_cast<const uint8_t*>(audio), bytes);
-        else d->pull_(static_cast<uint8_t*>(audio), bytes);
         return AAUDIO_CALLBACK_RESULT_CONTINUE;
     }
 
@@ -116,36 +135,39 @@ private:
             log_(std::string("AAudio ") + (input_ ? "input" : "output") + ": " + AAudio_convertResultToText(r));
             return false;
         }
-        if (device_id > 0) {
-            const int32_t actual_device = AAudioStream_getDeviceId(s);
+        if (input_) {
+            const auto actual_device = AAudioStream_getDeviceId(s);
             // Some Android builds report the route asynchronously as the stream starts.
-            if (actual_device > 0 && actual_device != device_id) {
+            if (device_id > 0 && actual_device > 0 && actual_device != device_id) {
                 AAudioStream_requestStop(s);
                 close_stream(s);
                 return false;
             }
-            log_("Host headset capture started with requested device " + std::to_string(device_id));
-        } else if (set_preset) {
-            log_("Host voice communication capture started");
+            health_.device.store(std::max(actual_device, 0), std::memory_order_relaxed);
+            health_.state.store(CaptureState::live, std::memory_order_relaxed);
         }
         stream_ = s;
         return true;
     }
 
-    bool open_capture() {
+    static SetPreset voice_preset() {
         // Request the device's VoIP processing outside the guest's effects
         // chain. This entry point first appeared in API 28.
         static const auto set_preset = reinterpret_cast<SetPreset>(
             dlsym(RTLD_DEFAULT, "AAudioStreamBuilder_setInputPreset"));
-        if (route_ > 0) {
-            if (open_stream(route_, set_preset)) return true;
-            log_("Host headset capture unavailable, retrying automatic device selection");
-        }
-        if (set_preset && (route_ != kDefaultCaptureRoute || ss_.format == kS32le)) {
-            if (open_stream(AAUDIO_UNSPECIFIED, set_preset)) return true;
-            log_("Host voice capture unavailable, retrying default preset");
-        }
-        return open_stream(AAUDIO_UNSPECIFIED, nullptr);
+        return set_preset;
+    }
+
+    CaptureMode first_mode(int32_t route) const {
+        if (route > 0) return CaptureMode::preferred;
+        if (voice_preset() && (route == 0 || ss_.format == kS32le)) return CaptureMode::automatic;
+        return CaptureMode::default_input;
+    }
+
+    CaptureMode next_mode(int32_t route, CaptureMode previous) const {
+        if (previous == CaptureMode::preferred && voice_preset()) return CaptureMode::automatic;
+        if (previous != CaptureMode::default_input) return CaptureMode::default_input;
+        return first_mode(route);
     }
 
     void close_stream(AAudioStream* stream) {
@@ -162,25 +184,50 @@ private:
     }
 
     void supervise_playback() {
+        auto retry_delay = kFirstRetry;
+        auto opened_at = Clock::now();
+        auto next_open = Clock::time_point::max();
         std::unique_lock<std::mutex> lock(mu_);
         for (;;) {
-            cv_.wait(lock, [this] { return quit_ || disconnected_; });
+            cv_.wait_until(lock, next_open, [this] { return quit_ || disconnected_; });
             if (quit_) return;
+            const bool disconnected = stream_ && disconnected_ == stream_;
             disconnected_ = nullptr;
             lock.unlock();
-            close_stream();
-            if (!open_stream(AAUDIO_UNSPECIFIED, nullptr)) log_("cannot reopen the host audio stream");
+
+            const auto now = Clock::now();
+            if (disconnected) {
+                close_stream();
+                if (now - opened_at >= 5s) {
+                    retry_delay = kFirstRetry;
+                    next_open = now;
+                } else {
+                    next_open = Clock::now() + retry_delay;
+                    retry_delay = std::min(retry_delay * 2, kMaxRetry);
+                }
+            }
+            if (next_open <= now) {
+                if (open_stream(AAUDIO_UNSPECIFIED, nullptr)) {
+                    opened_at = Clock::now();
+                    next_open = Clock::time_point::max();
+                } else {
+                    next_open = Clock::now() + retry_delay;
+                    retry_delay = std::min(retry_delay * 2, kMaxRetry);
+                }
+            }
             lock.lock();
         }
     }
 
     void supervise_capture() {
         constexpr auto poll_interval = 350ms;
-        constexpr auto first_retry_delay = 250ms;
-        auto retry_delay = first_retry_delay;
-        auto opened_at = Clock::now();
-        auto next_poll = opened_at + poll_interval;
-        auto next_open = Clock::time_point::max();
+        auto route = read_capture_route();
+        auto mode = first_mode(route);
+        auto retry_delay = kFirstRetry;
+        auto next_open = Clock::now();
+        auto next_poll = next_open + poll_interval;
+        int64_t opened_ms = 0;
+        bool zero_retried = false;
         std::unique_lock<std::mutex> lock(mu_);
         for (;;) {
             cv_.wait_until(lock, std::min(next_poll, next_open), [this] { return quit_ || disconnected_; });
@@ -190,32 +237,57 @@ private:
             lock.unlock();
 
             const auto now = Clock::now();
+            const auto now_ms = capture_time_ms();
+            bool route_changed = false;
             if (now >= next_poll) {
                 next_poll = now + poll_interval;
-                const int32_t route = read_capture_route();
-                if (route != route_) {
-                    route_ = route;
-                    retry_delay = first_retry_delay;
+                const auto latest_route = read_capture_route();
+                route_changed = latest_route != route;
+                route = latest_route;
+            }
+
+            const auto last_frame = health_.last_frame_ms.load(std::memory_order_acquire);
+            const bool stalled = stream_ && now_ms - std::max(opened_ms, last_frame) >= CaptureHealth::stall_ms;
+            if (route_changed) {
+                mode = first_mode(route);
+                zero_retried = false;
+                retry_delay = kFirstRetry;
+                next_open = now;
+            } else if (disconnected || stalled) {
+                health_.state.store(CaptureState::stalled, std::memory_order_relaxed);
+                close_stream();
+                if (last_frame && last_frame - opened_ms >= 5000) retry_delay = kFirstRetry;
+                mode = next_mode(route, mode);
+                next_open = Clock::now() + retry_delay;
+                retry_delay = std::min(retry_delay * 2, kMaxRetry);
+            } else if (stream_) {
+                health_.device.store(std::max(AAudioStream_getDeviceId(stream_), 0), std::memory_order_relaxed);
+                const auto nonzero = health_.last_nonzero_ms.load(std::memory_order_relaxed);
+                // One unpinned attempt per Bluetooth route can recover a stream
+                // returning digital zeros. Do not cycle routes during quiet speech gaps.
+                if (route >= 0 && voice_preset() && mode != CaptureMode::default_input && !zero_retried &&
+                    last_frame && now_ms - std::max(opened_ms, nonzero) >= 4000) {
+                    zero_retried = true;
+                    mode = CaptureMode::automatic;
                     next_open = now;
                 }
             }
+
             if (next_open <= now) {
+                health_.state.store(CaptureState::opening, std::memory_order_relaxed);
                 close_stream();
-                silence_.reset();
-                if (open_capture()) {
-                    opened_at = Clock::now();
+                health_.reset();
+                const int32_t id = mode == CaptureMode::preferred ? route : AAUDIO_UNSPECIFIED;
+                const auto preset = mode == CaptureMode::default_input ? nullptr : voice_preset();
+                if (open_stream(id, preset)) {
+                    opened_ms = capture_time_ms();
                     next_open = Clock::time_point::max();
                 } else {
-                    silence_ = ClockBackend{}.open_input(ss_, push_);
+                    health_.state.store(CaptureState::error, std::memory_order_relaxed);
+                    mode = next_mode(route, mode);
                     next_open = Clock::now() + retry_delay;
-                    retry_delay = std::min(retry_delay * 2, 4000ms);
+                    retry_delay = std::min(retry_delay * 2, kMaxRetry);
                 }
-            } else if (disconnected) {
-                close_stream();
-                silence_ = ClockBackend{}.open_input(ss_, push_);
-                if (now - opened_at >= 5s) retry_delay = first_retry_delay;
-                next_open = Clock::now() + retry_delay;
-                retry_delay = std::min(retry_delay * 2, 4000ms);
             }
             lock.lock();
         }
@@ -228,8 +300,7 @@ private:
     std::function<void(const std::string&)> log_;
     AAudioStream* stream_ = nullptr;
     std::unique_ptr<Device> silence_;
-    bool capture_active_ = false;
-    int32_t route_ = kDefaultCaptureRoute;
+    CaptureHealth health_;
     std::mutex mu_;
     std::condition_variable cv_;
     bool quit_ = false;
@@ -252,10 +323,8 @@ std::unique_ptr<Device> AAudioBackend::open_output(const SampleSpec& ss, Pull pu
 std::unique_ptr<Device> AAudioBackend::open_input(const SampleSpec& ss, Push push) {
     if (aaudio_format(ss.format) != AAUDIO_FORMAT_INVALID || (ss.format == kS32le && ss.channels <= 2)) {
         auto d = std::make_unique<AAudioDevice>(true, ss, nullptr, push, log_);
-        if (d->start()) {
-            log_(ss.format == kS32le ? "AAudio capture active: PCM16 mono to S32LE" : "AAudio capture active");
-            return d;
-        }
+        d->start();
+        return d;
     }
     log_("capturing silence");
     return clock_.open_input(ss, std::move(push));

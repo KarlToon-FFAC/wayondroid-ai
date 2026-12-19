@@ -153,6 +153,61 @@ func TestScalePreviewTwoAxes(t *testing.T) {
 	}
 }
 
+func TestScalePreviewPackedMatchesGeneric(t *testing.T) {
+	bounds := image.Rect(10, 20, 35, 43)
+	rgba := image.NewRGBA(bounds)
+	nrgba := image.NewNRGBA(bounds)
+	alpha := []uint8{0, 1, 57, 129, 255}
+	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+		for x := bounds.Min.X; x < bounds.Max.X; x++ {
+			row := y / 2
+			pixel := color.NRGBA{
+				R: uint8(x*7 + row), G: uint8(row * 19), B: uint8(x * 31),
+				A: alpha[(x+row)%len(alpha)],
+			}
+			rgba.Set(x, y, pixel)
+			nrgba.SetNRGBA(x, y, pixel)
+		}
+	}
+	ctx := context.Background()
+	crop, size := image.Rect(11, 23, 32, 41), image.Pt(7, 8)
+	for _, source := range []image.RGBA64Image{rgba, nrgba} {
+		generic := struct{ image.RGBA64Image }{source}
+		want, err := scalePreview(ctx, generic, crop, size)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := scalePreview(ctx, source, crop, size)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got.Pix, want.Pix) {
+			t.Errorf("%T packed filter changed preview pixels", source)
+		}
+	}
+}
+
+func TestReadablePreviewSharpening(t *testing.T) {
+	for _, alpha := range []uint8{255, 254} {
+		source := image.NewNRGBA(image.Rect(0, 0, 3, 3))
+		draw.Draw(source, source.Bounds(), image.NewUniform(color.NRGBA{100, 100, 100, 255}), image.Point{}, draw.Src)
+		source.SetNRGBA(2, 1, color.NRGBA{100, 100, 100, alpha})
+		center := color.NRGBA{130, 102, 60, 255}
+		source.SetNRGBA(1, 1, center)
+		got, err := readablePreview(context.Background(), source, source.Bounds(), source.Bounds().Size())
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := center
+		if alpha == 255 {
+			want = color.NRGBA{160, 102, 25, 255}
+		}
+		if pixel := got.NRGBAAt(1, 1); pixel != want {
+			t.Errorf("center with neighbor alpha %d = %v, want %v", alpha, pixel, want)
+		}
+	}
+}
+
 func TestEncodePreviewExactPalette(t *testing.T) {
 	source := image.NewNRGBA(image.Rect(10, 20, 138, 148))
 	colors := []color.NRGBA{
@@ -286,6 +341,59 @@ func BenchmarkPreviewPNG(b *testing.B) {
 					b.ReportMetric(float64(len(data)), "input-B")
 					b.ReportMetric(float64(len(encoded)), "output-B")
 					b.ReportMetric(float64(result.X*result.Y), "output-px")
+				})
+			}
+		})
+	}
+}
+
+func BenchmarkPreviewRoutes(b *testing.B) {
+	for _, size := range []image.Point{image.Pt(576, 1280), image.Pt(1440, 3200)} {
+		b.Run(fmt.Sprintf("%dx%d", size.X, size.Y), func(b *testing.B) {
+			for _, thumbnail := range []bool{false, true} {
+				b.Run(fmt.Sprintf("thumbnail=%t", thumbnail), func(b *testing.B) {
+					source := screenshotTestUI(size.X, size.Y)
+					if thumbnail {
+						addPreviewThumbnail(source)
+					}
+					crop := source.Bounds()
+					view := previewSize(size)
+					data := encodePreviewFixture(b, source)
+					ctx := context.Background()
+					b.Run("raw", func(b *testing.B) {
+						b.ReportAllocs()
+						for i := 0; i < b.N; i++ {
+							img, err := readablePreview(ctx, source, crop, view)
+							if err != nil {
+								b.Fatal(err)
+							}
+							out, err := encodePreview(ctx, img)
+							if err != nil {
+								b.Fatal(err)
+							}
+							b.ReportMetric(float64(len(out)), "output-B")
+						}
+					})
+					b.Run("png", func(b *testing.B) {
+						b.ReportAllocs()
+						for i := 0; i < b.N; i++ {
+							out, _, _, _, err := previewPNG(ctx, data, image.Rectangle{}, false)
+							if err != nil {
+								b.Fatal(err)
+							}
+							b.ReportMetric(float64(len(out)), "output-B")
+						}
+					})
+					b.Run("original", func(b *testing.B) {
+						b.ReportAllocs()
+						for i := 0; i < b.N; i++ {
+							out, _, _, _, err := previewPNG(ctx, data, image.Rectangle{}, true)
+							if err != nil {
+								b.Fatal(err)
+							}
+							b.ReportMetric(float64(len(out)), "output-B")
+						}
+					})
 				})
 			}
 		})

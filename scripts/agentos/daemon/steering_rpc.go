@@ -20,6 +20,8 @@ type steeringPacket struct {
 	Params json.RawMessage `json:"params"`
 	Result json.RawMessage `json:"result"`
 	Error  json.RawMessage `json:"error"`
+
+	observedAt time.Time
 }
 
 func (packet steeringPacket) answerTo(id int) bool {
@@ -98,7 +100,7 @@ func readSteeringPackets(ctx context.Context, out io.Reader) <-chan steeringPack
 			if errors.Is(err, bufio.ErrBufferFull) {
 				continue
 			}
-			var message steeringPacket
+			message := steeringPacket{observedAt: time.Now()}
 			if !discard && json.Unmarshal(line, &message) == nil {
 				select {
 				case packets <- message:

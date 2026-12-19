@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/binary"
 	"fmt"
 	"image"
@@ -54,11 +53,7 @@ func TestTransparentScreenRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := base64.StdEncoding.DecodeString(shot.Data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := png.DecodeConfig(bytes.NewReader(data))
+	cfg, err := png.DecodeConfig(bytes.NewReader(shot.Data))
 	if err != nil || rawCalls != 1 || cfg.Width != 432 || cfg.Height != 960 {
 		t.Fatalf("capture %v %v", cfg, err)
 	}

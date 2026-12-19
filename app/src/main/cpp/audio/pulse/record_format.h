@@ -2,8 +2,24 @@
 #include <cstdint>
 #include <cstddef>
 #include <algorithm>
+#include <cmath>
 
 namespace vine::pa {
+
+inline int pcm16_peak(const int16_t* samples, size_t count) {
+    int peak = 0;
+    for (size_t i = 0; i < count; ++i) peak = std::max(peak, std::abs(static_cast<int>(samples[i])));
+    return std::min(peak, 32767);
+}
+
+inline int float_peak(const float* samples, size_t count) {
+    float peak = 0;
+    for (size_t i = 0; i < count; ++i) peak = std::max(peak, std::abs(samples[i]));
+    if (peak == 0) return 0;
+    // Reserve zero for digital silence, including when measuring float input.
+    return std::max(1, static_cast<int>(std::min(peak, 1.0f) * 32767));
+}
+
 // Android devices commonly accept mono PCM16 at 16 kHz, while the
 // Waydroid input HAL asks Pulse for stereo signed 32-bit little endian.
 template<typename Push>

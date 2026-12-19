@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -36,7 +35,7 @@ func TestOriginalScreenshotIsOptIn(t *testing.T) {
 			return []byte(guestProduct), nil
 		case "screencap":
 			if len(args) == 0 {
-				return nil, fmt.Errorf("raw unavailable")
+				return []byte("unsupported raw layout"), nil
 			}
 			return original, nil
 		case "cmd":
@@ -59,12 +58,12 @@ func TestOriginalScreenshotIsOptIn(t *testing.T) {
 		if result.IsError {
 			t.Fatal(result.Content[0].Text)
 		}
-		data, err := base64.StdEncoding.DecodeString(result.Content[0].Data)
+		data := result.Content[0].Data
 		native := strings.Contains(args, "true")
-		if err != nil || bytes.Equal(data, original) != native {
-			t.Fatalf("unexpected original mode: %v %v", args, err)
+		if bytes.Equal(data, original) != native {
+			t.Fatalf("unexpected original mode: %v", args)
 		}
-		_, err = g.mapUI(content{Type: "text", Text: `<hierarchy width="576" height="1280" rotation="0"><node bounds="[0,0][576,1280]"/></hierarchy>`})
+		_, err := g.mapUI(content{Type: "text", Text: `<hierarchy width="576" height="1280" rotation="0"><node bounds="[0,0][576,1280]"/></hierarchy>`})
 		want := image.Pt(432, 960)
 		if native {
 			want = image.Pt(576, 1280)

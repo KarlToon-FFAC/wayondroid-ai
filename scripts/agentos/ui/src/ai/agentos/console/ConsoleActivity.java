@@ -18,6 +18,10 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.PersistableBundle;
 import android.provider.Settings;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructStat;
 import android.text.InputType;
 import android.text.SpannableString;
 import android.text.Spanned;
@@ -43,6 +47,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
+import java.io.FileDescriptor;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -72,6 +77,8 @@ public final class ConsoleActivity extends Activity {
     private File modelsFile;
     private File sessionsFile;
     private File weeklyFile;
+    private File screenshotStatusFile;
+    private ScreenshotTiming screenshotTiming;
     private SessionCatalog sessions = SessionCatalog.EMPTY;
     private WeeklyUsage weeklyUsage = WeeklyUsage.EMPTY;
     private SessionHistorySheet sessionHistory;
@@ -91,6 +98,7 @@ public final class ConsoleActivity extends Activity {
     private LinearLayout transcript;
     private EditText prompt;
     private TextView status;
+    private TextView screenshotStatus;
     private TextView account;
     private LinearLayout weeklyQuotaPanel;
     private TextView weeklyQuotaSummary;
@@ -119,6 +127,7 @@ public final class ConsoleActivity extends Activity {
         modelsFile = new File(getFilesDir(), "models.json");
         sessionsFile = new File(getFilesDir(), "sessions.json");
         weeklyFile = new File(getFilesDir(), "weekly.json");
+        screenshotStatusFile = new File(getFilesDir(), "screenshot.status");
         history = new ConversationHistory(getFilesDir());
         build(state == null ? "" : state.getString("draft", ""));
     }
@@ -258,6 +267,12 @@ public final class ConsoleActivity extends Activity {
         statusRow.addView(speedChip, speedParams);
         statusRow.addView(login, new LinearLayout.LayoutParams(-2, dp(44)));
         addTop(header, statusRow, 5);
+
+        screenshotStatus = label("", 11, MUTED, false);
+        screenshotStatus.setMaxLines(2);
+        screenshotStatus.setEllipsize(TextUtils.TruncateAt.END);
+        addTop(header, screenshotStatus, 3);
+        renderScreenshotTiming();
 
         weeklyQuotaPanel = column();
         weeklyQuotaPanel.setPadding(dp(10), dp(5), dp(10), dp(6));
@@ -810,6 +825,12 @@ public final class ConsoleActivity extends Activity {
     private void pollResponse() {
         if (!visible) return;
         io.execute(() -> {
+            ScreenshotTiming nextScreenshotTiming = readScreenshotTiming();
+            main.post(() -> {
+                if (!visible) return;
+                screenshotTiming = nextScreenshotTiming;
+                renderScreenshotTiming();
+            });
             try {
                 AgentFiles.Snapshot next = agent.read();
                 main.post(() -> {
@@ -865,6 +886,40 @@ public final class ConsoleActivity extends Activity {
                 });
             }
         });
+    }
+
+    private ScreenshotTiming readScreenshotTiming() {
+        try {
+            FileDescriptor fd = Os.open(screenshotStatusFile.getPath(),
+                    OsConstants.O_RDONLY | OsConstants.O_NOFOLLOW | OsConstants.O_NONBLOCK | OsConstants.O_CLOEXEC, 0);
+            try {
+                StructStat stat = Os.fstat(fd);
+                if (!OsConstants.S_ISREG(stat.st_mode) || stat.st_size <= 0
+                        || stat.st_size > ScreenshotTiming.MAX_WIRE_BYTES) return null;
+                byte[] data = new byte[ScreenshotTiming.MAX_WIRE_BYTES + 1];
+                int length = 0;
+                while (length < data.length) {
+                    int count = Os.read(fd, data, length, data.length - length);
+                    if (count <= 0) break;
+                    length += count;
+                }
+                return ScreenshotTiming.parse(data, length);
+            } finally {
+                Os.close(fd);
+            }
+        } catch (ErrnoException | IOException | SecurityException ignored) {
+            return null;
+        }
+    }
+
+    private void renderScreenshotTiming() {
+        String summary = screenshotTiming == null ? "" : screenshotTiming.summary(System.currentTimeMillis(), english);
+        screenshotStatus.setVisibility(summary.isEmpty() ? View.GONE : View.VISIBLE);
+        if (TextUtils.equals(screenshotStatus.getText(), summary)) return;
+        screenshotStatus.setText(summary);
+        screenshotStatus.setContentDescription(summary.isEmpty() ? null : summary + local(
+                "。仅计内嵌系统的截图工具耗时。上传和模型处理时间另计。",
+                ". Timing covers the embedded screenshot tool. Upload and model processing are separate."));
     }
 
     private void submit(String command, String text) {

@@ -66,6 +66,10 @@ final class RealtimeEchoProcessor {
             resetOnset();
             return false;
         }
+        if (rms == 0) {
+            resetOnset();
+            return false;
+        }
         long firstTime = sampleTime(firstTimeNs);
         Match match = findMatch(microphone, count, firstTime);
         double correlatedRms = match == null ? 0 : rms * Math.sqrt(match.confidence);

@@ -13,18 +13,28 @@ import (
 const maxEventBytes = 4 * 1024 * 1024
 
 type codexEvent struct {
-	Type     string `json:"type"`
-	ThreadID string `json:"thread_id"`
-	Item     struct {
-		Type   string `json:"type"`
-		ID     string `json:"id"`
-		Phase  string `json:"phase"`
-		Text   string `json:"text"`
-		Server string `json:"server"`
-		Tool   string `json:"tool"`
-		Name   string `json:"name"`
-		Status string `json:"status"`
-	} `json:"item"`
+	Type     string    `json:"type"`
+	ThreadID string    `json:"thread_id"`
+	Item     codexItem `json:"item"`
+
+	observedAt time.Time
+}
+
+type codexItem struct {
+	Type       string `json:"type"`
+	ID         string `json:"id"`
+	Phase      string `json:"phase"`
+	Text       string `json:"text"`
+	Server     string `json:"server"`
+	Tool       string `json:"tool"`
+	Name       string `json:"name"`
+	Status     string `json:"status"`
+	DurationMS *int64 `json:"durationMs"`
+}
+
+type toolProgress struct {
+	record              chatRecord
+	screenshotStartedAt time.Time
 }
 
 type codexEvents struct {
@@ -36,13 +46,13 @@ type codexEvents struct {
 	onDiskErr  bool
 	completed  bool
 	failed     bool
-	toolStates map[string]chatRecord
+	toolStates map[string]toolProgress
 }
 
 func newCodexEvents(chat *transcript) *codexEvents {
 	return &codexEvents{
 		chat: chat, prefix: fmt.Sprintf("turn-%d", time.Now().UnixNano()),
-		toolStates: make(map[string]chatRecord),
+		toolStates: make(map[string]toolProgress),
 	}
 }
 
@@ -101,23 +111,18 @@ func (out *codexEvents) accept(event codexEvent) {
 	}
 }
 
-func (out *codexEvents) appServerItem(packet steeringPacket) {
-	var event codexEvent
-	if json.Unmarshal(packet.Params, &event) != nil {
-		return
-	}
-	event.Type = strings.Replace(packet.Method, "/", ".", 1)
-	switch event.Item.Type {
+func (out *codexEvents) appServerItem(method string, item codexItem, observedAt time.Time) {
+	switch item.Type {
 	case "agentMessage":
-		event.Item.Type = "agent_message"
+		item.Type = "agent_message"
 	case "mcpToolCall":
-		event.Item.Type = "mcp_tool_call"
+		item.Type = "mcp_tool_call"
 	case "dynamicToolCall":
-		event.Item.Type = "tool_call"
+		item.Type = "tool_call"
 	default:
 		return
 	}
-	out.accept(event)
+	out.accept(codexEvent{Type: strings.Replace(method, "/", ".", 1), Item: item, observedAt: observedAt})
 }
 
 func (out *codexEvents) consumeItem(event codexEvent) {
@@ -159,9 +164,17 @@ func (out *codexEvents) consumeItem(event codexEvent) {
 			name = item.Name
 		}
 		text := "调用工具"
+		screenshot := false
 		if item.Server == "agentos" || (item.Server == "" && strings.HasPrefix(name, "mcp__agentos__")) {
-			text = guestToolLabel(strings.TrimPrefix(name, "mcp__agentos__"))
+			name = strings.TrimPrefix(name, "mcp__agentos__")
+			text = guestToolLabel(name)
+			screenshot = name == "screenshot"
 		}
+		observedAt := event.observedAt
+		if observedAt.IsZero() {
+			observedAt = time.Now()
+		}
+		progress, tracked := out.toolStates[id]
 		status := "running"
 		if event.Type == "item.completed" {
 			status = "completed"
@@ -170,10 +183,24 @@ func (out *codexEvents) consumeItem(event codexEvent) {
 				status = "failed"
 			}
 		}
+		if screenshot && status == "completed" {
+			text = "截图工具完成"
+			switch {
+			// Recent app-servers report the time spent in the MCP call directly.
+			case item.DurationMS != nil && *item.DurationMS >= 0:
+				text = fmt.Sprintf("%s · %d 毫秒", text, *item.DurationMS)
+			case !progress.screenshotStartedAt.IsZero() && !observedAt.Before(progress.screenshotStartedAt):
+				text = fmt.Sprintf("%s · %d 毫秒", text, observedAt.Sub(progress.screenshotStartedAt).Milliseconds())
+			}
+		}
 		record := chatRecord{Role: "tool", Text: text, Status: status, ID: id}
 		if status == "running" {
-			if len(out.toolStates) < maxChatRecords {
-				out.toolStates[id] = record
+			if tracked || len(out.toolStates) < maxChatRecords {
+				progress.record = record
+				if screenshot && event.Type == "item.started" && item.ID != "" && progress.screenshotStartedAt.IsZero() {
+					progress.screenshotStartedAt = observedAt
+				}
+				out.toolStates[id] = progress
 			}
 		} else {
 			delete(out.toolStates, id)
@@ -234,7 +261,8 @@ func (out *codexEvents) finish(stopped bool, err error) {
 		// unknown, so only remove the running state.
 		status = "finished"
 	}
-	for _, record := range out.toolStates {
+	for _, tool := range out.toolStates {
+		record := tool.record
 		record.Status = status
 		out.publish(record)
 	}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -13,6 +14,23 @@ import (
 
 const fixtureThread = "01234567-1234-5678-9abc-0123456789ab"
 const fixtureTurn = "turn-active"
+
+func TestSteeringPacketsSkipOversizedAndCorruptLines(t *testing.T) {
+	stream := strings.NewReader(
+		`{"method":"item/completed","params":{"item":{"type":"mcpToolCall","result":"` +
+			strings.Repeat("x", maxEventBytes) + "\"}}}\n" +
+			"{bad json}\n" +
+			`{"method":"item/completed","params":{"item":{"type":"mcpToolCall","durationMs":472}}}`)
+	packets := readSteeringPackets(context.Background(), stream)
+	var received []steeringPacket
+	for packet := range packets {
+		received = append(received, packet)
+	}
+	if len(received) != 1 || received[0].observedAt.IsZero() ||
+		!strings.Contains(string(received[0].Params), `"durationMs":472`) {
+		t.Fatalf("unexpected app-server packets: %+v", received)
+	}
+}
 
 type testRPCWriter chan steeringPacket
 
@@ -119,12 +137,14 @@ func TestNativeSteerPreservesOriginalAndConversation(t *testing.T) {
 		`","turnId":"older-turn","tokenUsage":{"last":{"totalTokens":999},"modelContextWindow":5000}}`)
 	packets <- rpcNote("item/completed", `{"threadId":"`+fixtureThread+`","turnId":"follow-up","item":{"id":"hidden","type":"reasoning","text":"PRIVATE"}}`)
 	packets <- rpcNote("item/completed", `{"threadId":"`+fixtureThread+`","turnId":"follow-up","item":{"id":"public","type":"mcpToolCall","server":"agentos","tool":"tap","status":"completed","result":"RAW"}}`)
+	packets <- rpcNote("item/completed", `{"threadId":"`+fixtureThread+`","turnId":"follow-up","item":{"id":"shot","type":"mcpToolCall","server":"agentos","tool":"screenshot","status":"completed","durationMs":472,"result":{"content":[{"type":"image","data":"RAW"}]}}}`)
 	packets <- rpcNote("item/completed", `{"threadId":"`+fixtureThread+`","turnId":"follow-up","item":{"id":"final","type":"agentMessage","phase":"final_answer","text":"已完成调整。"}}`)
 	packets <- rpcNote("turn/completed", `{"threadId":"`+fixtureThread+`","turn":{"id":"follow-up","status":"completed"}}`)
 	finishSteeringTest(t, done, nil)
 	data, err := os.ReadFile(filepath.Join(chat.dir, "chat.jsonl"))
 	if err != nil || strings.Contains(string(data), "PRIVATE") || strings.Contains(string(data), "RAW") ||
-		!strings.Contains(string(data), "已完成调整。") || !strings.Contains(string(data), "点击界面") {
+		!strings.Contains(string(data), "已完成调整。") || !strings.Contains(string(data), "点击界面") ||
+		!strings.Contains(string(data), "截图工具完成 · 472 毫秒") {
 		t.Fatalf("bad streaming transcript: %s, %v", data, err)
 	}
 	checkContextUsage(t, chat.dir, contextUsage{Used: 140, Model: "routing-target"})
