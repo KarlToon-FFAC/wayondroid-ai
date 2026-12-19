@@ -1,6 +1,8 @@
 package com.hexadecinull.vineos
 
 import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Rect
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.WindowManager
@@ -23,12 +25,16 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.navigation.NavController
@@ -42,6 +48,13 @@ import com.hexadecinull.vineos.data.models.VMStatus
 import com.hexadecinull.vineos.domain.shortcuts.ShortcutLauncher
 import com.hexadecinull.vineos.domain.shortcuts.ShortcutTarget
 import com.hexadecinull.vineos.input.VolumeKeyShortcut
+import com.hexadecinull.vineos.pip.LocalPipRequester
+import com.hexadecinull.vineos.pip.PictureInPictureHelper.EnterResult
+import com.hexadecinull.vineos.pip.PipController
+import com.hexadecinull.vineos.pip.PipEvent
+import com.hexadecinull.vineos.pip.PipPhase
+import com.hexadecinull.vineos.pip.PipRequester
+import com.hexadecinull.vineos.pip.PipStateMachine
 import com.hexadecinull.vineos.ui.GuestKeys
 import com.hexadecinull.vineos.ui.navigation.Screen
 import com.hexadecinull.vineos.ui.navigation.bottomNavItems
@@ -58,9 +71,6 @@ import com.hexadecinull.vineos.ui.screens.ROMsScreen
 import com.hexadecinull.vineos.ui.screens.SettingsScreen
 import com.hexadecinull.vineos.ui.screens.VMDisplayScreen
 import com.hexadecinull.vineos.ui.theme.WayondroidTheme
-import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleEventEffect
 import com.hexadecinull.vineos.ui.viewmodel.AboutViewModel
 import com.hexadecinull.vineos.ui.viewmodel.AppUpdateViewModel
 import com.hexadecinull.vineos.ui.viewmodel.HomeViewModel
@@ -76,6 +86,61 @@ class MainActivity : ComponentActivity() {
     @Inject lateinit var shortcutLauncher: ShortcutLauncher
 
     private var pendingRoute by mutableStateOf<String?>(null)
+
+    // Guest display floating window (Picture-in-Picture), requested from the three-finger controls
+    private var pipPhase by mutableStateOf(PipPhase.FULLSCREEN)
+    private var lastGuestSize: Pair<Int, Int>? = null
+    private var lastSourceRect: Rect? = null
+
+    private fun onPipEvent(event: PipEvent, visible: Boolean = true) {
+        pipPhase = PipStateMachine.reduce(pipPhase, event, visible)
+    }
+
+    private val pipRequester = object : PipRequester {
+        override val phase: PipPhase get() = pipPhase
+
+        override fun enter(guestWidth: Int, guestHeight: Int, sourceRect: Rect?): EnterResult {
+            lastGuestSize = guestWidth to guestHeight
+            lastSourceRect = sourceRect?.let { Rect(it) }
+            onPipEvent(PipEvent.ENTER_REQUESTED)
+            val result = PipController.enter(this@MainActivity, guestWidth, guestHeight, sourceRect)
+            if (result != EnterResult.ENTERED) onPipEvent(PipEvent.ENTER_FAILED)
+            return result
+        }
+
+        override fun updateGuestSize(guestWidth: Int, guestHeight: Int, sourceRect: Rect?) {
+            lastGuestSize = guestWidth to guestHeight
+            lastSourceRect = sourceRect?.let { Rect(it) }
+            if (pipPhase == PipPhase.IN_PIP || pipPhase == PipPhase.ENTERING) {
+                PipController.updateParams(this@MainActivity, guestWidth, guestHeight, sourceRect)
+            }
+        }
+
+        override fun openPipSettings() = PipController.openPipSettings(this@MainActivity)
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        if (isInPictureInPictureMode) {
+            onPipEvent(PipEvent.MODE_ENTERED)
+            lastGuestSize?.let { (w, h) -> PipController.updateParams(this, w, h, lastSourceRect) }
+        } else {
+            // Still STARTED when the user expands the window back to fullscreen; already stopping when it was closed
+            val visible = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && !isFinishing
+            onPipEvent(PipEvent.MODE_EXITED, visible)
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // A PiP window that is still open keeps its state even if the activity is stopped (e.g. screen off)
+        if (!isInPictureInPictureMode) onPipEvent(PipEvent.STOPPED)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (isInPictureInPictureMode) onPipEvent(PipEvent.MODE_ENTERED) else onPipEvent(PipEvent.STARTED)
+    }
 
     // Volume Up + Volume Down together toggles the AgentOS voice session, on host screens and the guest display alike
     private val volumeShortcut by lazy { VolumeKeyShortcut(this) }
@@ -109,12 +174,14 @@ class MainActivity : ComponentActivity() {
             }
 
             WayondroidTheme(dynamicColor = settings.dynamicColor) {
-                WayondroidApp(
-                    settings = settings,
-                    onSettingsChange = { settingsVm.update(it) },
-                    pendingRoute = pendingRoute,
-                    onRouteHandled = { pendingRoute = null },
-                )
+                CompositionLocalProvider(LocalPipRequester provides pipRequester) {
+                    WayondroidApp(
+                        settings = settings,
+                        onSettingsChange = { settingsVm.update(it) },
+                        pendingRoute = pendingRoute,
+                        onRouteHandled = { pendingRoute = null },
+                    )
+                }
             }
         }
     }

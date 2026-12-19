@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
+import android.graphics.Rect
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.SurfaceHolder
@@ -33,13 +34,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Square
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -51,6 +55,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -65,8 +71,14 @@ import com.hexadecinull.vineos.data.models.ScreenFit
 import com.hexadecinull.vineos.data.models.VMStatus
 import com.hexadecinull.vineos.helper.GuestProtocol
 import com.hexadecinull.vineos.helper.TouchPoint
+import com.hexadecinull.vineos.pip.GuestChrome
+import com.hexadecinull.vineos.pip.LocalPipRequester
+import com.hexadecinull.vineos.pip.PictureInPictureHelper
+import com.hexadecinull.vineos.pip.PictureInPictureHelper.EnterResult
+import com.hexadecinull.vineos.pip.PipPrompt
 import com.hexadecinull.vineos.ui.GuestKeys
 import com.hexadecinull.vineos.ui.viewmodel.VMDisplayViewModel
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
 private const val CONTROLS_TIMEOUT_MS = 4000L
@@ -79,6 +91,15 @@ fun VMDisplayScreen(instanceId: String, onBack: () -> Unit, modifier: Modifier =
 
     ImmersiveEffect(lockPortrait = screenFit == ScreenFit.FILL)
 
+    // Floating window (Picture-in-Picture) from the three-finger controls
+    val pip = LocalPipRequester.current
+    val inPip = pip?.hidesChrome == true
+    var pipPrompt by remember { mutableStateOf<PipPrompt?>(null) }
+    var guestBounds by remember { mutableStateOf<Rect?>(null) }
+    LaunchedEffect(inPip, vm.guestWidth, vm.guestHeight, guestBounds) {
+        if (inPip) pip?.updateGuestSize(vm.guestWidth, vm.guestHeight, guestBounds)
+    }
+
     DisposableEffect(instanceId) {
         vm.attach(instanceId)
         onDispose { vm.detach() }
@@ -90,6 +111,21 @@ fun VMDisplayScreen(instanceId: String, onBack: () -> Unit, modifier: Modifier =
     }
 
     var controlsVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(inPip) {
+        if (inPip) {
+            controlsVisible = false
+        } else if (navButtons == NavButtonsMode.ALWAYS) {
+            // Back from the floating window: restore the always-on controls
+            controlsVisible = true
+        }
+    }
+    val chrome = GuestChrome.visibility(
+        inPip = inPip,
+        controlsRequested = controlsVisible,
+        guestActive = vm.isActive,
+        revealHandleWanted = navButtons == NavButtonsMode.AUTO_HIDE,
+        statusOverlayWanted = !vm.hasFrame || !vm.isActive,
+    )
     LaunchedEffect(navButtons) { controlsVisible = navButtons == NavButtonsMode.ALWAYS }
     LaunchedEffect(controlsVisible, navButtons) {
         if (controlsVisible && navButtons != NavButtonsMode.ALWAYS) {
@@ -115,11 +151,16 @@ fun VMDisplayScreen(instanceId: String, onBack: () -> Unit, modifier: Modifier =
                 onSurfaceDestroyed = vm::onSurfaceDestroyed,
                 onTouch = vm::onTouch,
                 onThreeFingerTouch = { controlsVisible = true },
-                modifier = if (screenFit == ScreenFit.KEEP_ASPECT) Modifier.aspectRatio(guestAspect) else Modifier.fillMaxSize(),
+                touchEnabled = !inPip,
+                modifier = (if (screenFit == ScreenFit.KEEP_ASPECT) Modifier.aspectRatio(guestAspect) else Modifier.fillMaxSize())
+                    .onGloballyPositioned { coordinates ->
+                        val b = coordinates.boundsInWindow()
+                        guestBounds = Rect(b.left.roundToInt(), b.top.roundToInt(), b.right.roundToInt(), b.bottom.roundToInt())
+                    },
             )
         }
 
-        if (navButtons == NavButtonsMode.AUTO_HIDE && !controlsVisible) {
+        if (chrome.revealHandle) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -137,7 +178,7 @@ fun VMDisplayScreen(instanceId: String, onBack: () -> Unit, modifier: Modifier =
         }
 
         AnimatedVisibility(
-            visible = controlsVisible && vm.isActive,
+            visible = chrome.controls,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter),
@@ -151,19 +192,61 @@ fun VMDisplayScreen(instanceId: String, onBack: () -> Unit, modifier: Modifier =
                     vm.stopInstance()
                     onBack()
                 },
+                onPip = if (pip == null) {
+                    null
+                } else {
+                    {
+                        // Close the three-finger controls first, then float the guest
+                        controlsVisible = navButtons == NavButtonsMode.ALWAYS
+                        val result = pip.enter(vm.guestWidth, vm.guestHeight, guestBounds)
+                        if (result != EnterResult.ENTERED) pipPrompt = PictureInPictureHelper.promptFor(result)
+                    }
+                },
                 modifier = Modifier.padding(bottom = 24.dp),
             )
         }
 
         StatusOverlay(
-            visible = !vm.hasFrame || !vm.isActive,
+            visible = chrome.statusOverlay,
             name = vm.instanceName,
             status = vm.status,
             error = vm.errorText,
             showHint = navButtons == NavButtonsMode.HIDDEN,
             onClose = onBack,
         )
+
+        pipPrompt?.let { prompt ->
+            PipPromptDialog(
+                prompt = prompt,
+                onOpenSettings = {
+                    pipPrompt = null
+                    pip?.openPipSettings()
+                },
+                onDismiss = { pipPrompt = null },
+            )
+        }
     }
+}
+
+@Composable
+private fun PipPromptDialog(prompt: PipPrompt, onOpenSettings: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(prompt.title) },
+        text = { Text(prompt.message) },
+        confirmButton = {
+            if (prompt.offerSettings) {
+                TextButton(onClick = onOpenSettings) { Text("去设置") }
+            } else {
+                TextButton(onClick = onDismiss) { Text("知道了") }
+            }
+        },
+        dismissButton = if (prompt.offerSettings) {
+            { TextButton(onClick = onDismiss) { Text("取消") } }
+        } else {
+            null
+        },
+    )
 }
 
 @Composable
@@ -244,11 +327,13 @@ private fun GuestSurface(
     onTouch: (action: Int, actionIndex: Int, points: List<TouchPoint>) -> Unit,
     onThreeFingerTouch: () -> Unit,
     modifier: Modifier = Modifier,
+    touchEnabled: Boolean = true,
 ) {
     val currentReady by rememberUpdatedState(onSurfaceReady)
     val currentDestroyed by rememberUpdatedState(onSurfaceDestroyed)
     val currentTouch by rememberUpdatedState(onTouch)
     val currentThree by rememberUpdatedState(onThreeFingerTouch)
+    val currentTouchEnabled by rememberUpdatedState(touchEnabled)
 
     AndroidView(
         factory = { context ->
@@ -262,6 +347,8 @@ private fun GuestSurface(
                 })
                 var swallowed = false
                 setOnTouchListener { v, event ->
+                    // In the PiP window touches belong to the system (expand / close), never to the guest
+                    if (!currentTouchEnabled) return@setOnTouchListener true
                     val action = event.actionMasked
                     if (action == MotionEvent.ACTION_DOWN) swallowed = false
                     if (!swallowed && action == MotionEvent.ACTION_POINTER_DOWN && event.pointerCount >= 3) {
@@ -292,6 +379,7 @@ private fun GuestControls(
     onRecents: () -> Unit,
     onExit: () -> Unit,
     onStop: () -> Unit,
+    onPip: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     Row(
@@ -306,6 +394,10 @@ private fun GuestControls(
         Spacer(Modifier.width(12.dp))
         ControlButton(onRecents) { Icon(Icons.Filled.Square, contentDescription = "Recents") }
         Spacer(Modifier.width(12.dp))
+        if (onPip != null) {
+            ControlButton(onPip) { Icon(Icons.Filled.PictureInPictureAlt, contentDescription = "悬浮小窗 / 画中画") }
+            Spacer(Modifier.width(12.dp))
+        }
         ControlButton(onExit) { Icon(Icons.Filled.Close, contentDescription = "Leave, keep running") }
         Spacer(Modifier.width(12.dp))
         ControlButton(onStop) { Icon(Icons.Filled.PowerSettingsNew, contentDescription = "Stop instance") }
