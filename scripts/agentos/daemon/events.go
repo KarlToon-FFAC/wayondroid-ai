@@ -218,6 +218,14 @@ func guestToolLabel(name string) string {
 		return "读取界面结构"
 	case "tap":
 		return "点击界面"
+	case "double_tap":
+		return "双击界面"
+	case "long_press":
+		return "长按界面"
+	case "drag":
+		return "拖动界面元素"
+	case "two_finger":
+		return "执行双指手势"
 	case "input_text":
 		return "写入文本"
 	case "run_ui_script":

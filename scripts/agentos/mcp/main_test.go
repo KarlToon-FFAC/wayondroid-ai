@@ -118,9 +118,9 @@ func TestStdioTools(t *testing.T) {
 		t.Error("fallback returned data outside the view hierarchy")
 	}
 	expectedCommands := [][]string{
-		{"input", "tap", "0", "12"},
-		{"input", "swipe", "0", "2", "3", "4", "300"},
-		{"input", "keyevent", "4"},
+		{"input", "-d", "0", "tap", "0", "12"},
+		{"input", "-d", "0", "swipe", "0", "2", "3", "4", "300"},
+		{"input", "-d", "0", "keyevent", "4"},
 	}
 	if !reflect.DeepEqual(inputCommands, expectedCommands) {
 		t.Errorf("input commands: got %v, want %v", inputCommands, expectedCommands)

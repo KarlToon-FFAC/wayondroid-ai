@@ -116,7 +116,7 @@ func (g guest) annotate(ctx context.Context, args parsedArguments) (content, err
 	}
 	defer lock.Close()
 	if !bytes.Equal(bytes.TrimSpace(args.list), []byte("[]")) {
-		args, err = g.screenActions("annotate_screen", args)
+		args, err = g.screenActions(ctx, "annotate_screen", args)
 		if err != nil {
 			return content{}, err
 		}

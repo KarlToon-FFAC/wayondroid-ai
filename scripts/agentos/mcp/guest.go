@@ -3,14 +3,13 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/xml"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
+
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -85,22 +84,73 @@ func (g guest) callWithText(ctx context.Context, name string, args map[string]in
 		}
 		g.timing.ready(len(data))
 		return content{Type: "image", MIMEType: "image/png", Data: data}, nil
-	case "tap", "swipe":
-		mapped, err := g.screenActions(name, parsedArguments{numbers: args})
+	case "tap", "swipe", "drag", "long_press", "double_tap", "two_finger":
+		mapped, err := g.screenActions(ctx, name, parsedArguments{numbers: args})
 		if err != nil {
 			return content{}, err
 		}
 		args = mapped.numbers
-		if name == "tap" {
-			return g.input(ctx, "tap", args["x"], args["y"])
+		switch name {
+		case "tap":
+			return g.systemInput(ctx, "tap", args["x"], args["y"])
+		case "two_finger":
+			before, err := g.systemForeground(ctx)
+			if err != nil {
+				return content{}, err
+			}
+			release, err := g.yieldDock(ctx, args["x1"], args["y1"], args["x2"], args["y2"], args["x3"], args["y3"], args["x4"], args["y4"])
+			if err != nil {
+				return content{}, err
+			}
+			defer release()
+			if err = g.checkFrame(ctx); err != nil {
+				return content{}, err
+			}
+			if after, e := g.systemForeground(ctx); e != nil || before != after {
+				return content{}, fmt.Errorf("guest window changed before two-finger gesture")
+			}
+			if args["duration_ms"] == 0 {
+				args["duration_ms"] = 450
+			}
+			result, err := g.systemTwoFinger(ctx, args)
+			if err == nil {
+				g.publishSystemInputCue("swipe", args["x1"], args["y1"], args["x2"], args["y2"], args["duration_ms"])
+			}
+			return result, err
+		case "double_tap":
+			before, e := g.systemForeground(ctx)
+			if e != nil {
+				return content{}, e
+			}
+			if _, e = g.systemInputInWindow(ctx, before, "tap", args["x"], args["y"]); e != nil {
+				return content{}, e
+			}
+			select {
+			case <-ctx.Done():
+				return content{}, ctx.Err()
+			case <-time.After(55 * time.Millisecond):
+			}
+			return g.systemInputInWindow(ctx, before, "tap", args["x"], args["y"])
+		case "long_press":
+			duration := args["duration_ms"]
+			if duration == 0 {
+				duration = 900
+			}
+			return g.systemInput(ctx, "swipe", args["x"], args["y"], args["x"], args["y"], duration)
+		case "drag":
+			duration := args["duration_ms"]
+			if duration == 0 {
+				duration = 1500
+			}
+			return g.systemInput(ctx, "draganddrop", args["x1"], args["y1"], args["x2"], args["y2"], duration)
 		}
 		duration := args["duration_ms"]
 		if duration == 0 {
 			duration = 300
 		}
-		return g.input(ctx, "swipe", args["x1"], args["y1"], args["x2"], args["y2"], duration)
+		return g.systemInput(ctx, "swipe", args["x1"], args["y1"], args["x2"], args["y2"], duration)
 	case "key":
-		return g.input(ctx, "keyevent", args["keycode"])
+		return g.systemInput(ctx, "keyevent", args["keycode"])
 	case "input_text":
 		return g.inputText(ctx, text)
 	case "ui_dump":
@@ -112,49 +162,6 @@ func (g guest) callWithText(ctx context.Context, name string, args map[string]in
 	default:
 		return content{}, fmt.Errorf("unknown tool %q", name)
 	}
-}
-
-func (g guest) inputText(ctx context.Context, text string) (content, error) {
-	if !validDirectText(text) || utf8.RuneCountInString(text) > 16000 {
-		return content{}, fmt.Errorf("text must contain 1–16000 Unicode characters and only supported control characters")
-	}
-	command := "text " + base64.StdEncoding.EncodeToString([]byte(text))
-	if _, handled, err := g.accessibility(ctx, command); handled {
-		if err != nil {
-			return content{}, err
-		}
-		return content{Type: "text", Text: "Text set in the focused editable field."}, nil
-	}
-	return content{}, fmt.Errorf("direct text input requires the active guest accessibility service")
-}
-
-func (g guest) input(ctx context.Context, action string, values ...int) (content, error) {
-	args := []string{action}
-	for _, value := range values {
-		args = append(args, strconv.Itoa(value))
-	}
-	accessibilityAction := action
-	if action == "keyevent" {
-		switch values[0] {
-		case 3, 4, 187:
-			accessibilityAction = "key"
-		default:
-			accessibilityAction = ""
-		}
-	}
-	if accessibilityAction != "" {
-		command := strings.Join(append([]string{accessibilityAction}, args[1:]...), " ")
-		if _, handled, err := g.accessibility(ctx, command); handled {
-			if err != nil {
-				return content{}, err
-			}
-			return content{Type: "text", Text: "OK"}, nil
-		}
-	}
-	if _, err := g.run(ctx, 4096, "cmd", append([]string{"input"}, args...)...); err != nil {
-		return content{}, err
-	}
-	return content{Type: "text", Text: "OK"}, nil
 }
 
 func (g guest) dumpUI(ctx context.Context) (content, error) {
@@ -264,12 +271,24 @@ func (b *limitedBuffer) Write(data []byte) (int, error) {
 }
 
 func runAndroid(ctx context.Context, limit int, name string, args ...string) ([]byte, error) {
+	var dex string
+	if name == "app_process" {
+		if len(args) != 13 || args[1] != "/system/bin" || args[2] != "ai.agentos.systemtouch.SystemTouch" ||
+			filepath.Dir(filepath.Dir(args[0])) != guestDirectory || filepath.Base(args[0]) != "classes.dex" ||
+			!strings.HasPrefix(filepath.Base(filepath.Dir(args[0])), ".systemtouch-") || strings.ContainsAny(args[0], ":\r\n") || filepath.Clean(args[0]) != args[0] {
+			return nil, fmt.Errorf("invalid guest gesture helper")
+		}
+		dex, args = args[0], args[1:]
+	}
 	cmd := exec.CommandContext(ctx, "/system/bin/"+name, args...)
 	cmd.WaitDelay = time.Second
 	for _, value := range os.Environ() {
-		if !strings.HasPrefix(value, "LD_") && !strings.HasPrefix(value, "PATH=") {
+		if !strings.HasPrefix(value, "LD_") && !strings.HasPrefix(value, "PATH=") && !strings.HasPrefix(value, "CLASSPATH=") {
 			cmd.Env = append(cmd.Env, value)
 		}
+	}
+	if dex != "" {
+		cmd.Env = append(cmd.Env, "CLASSPATH="+dex)
 	}
 	cmd.Env = append(cmd.Env,
 		"PATH=/system/bin:/system/xbin",

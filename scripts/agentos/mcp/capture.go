@@ -31,12 +31,12 @@ func rawScreen(data []byte) *image.RGBA {
 }
 
 func (g guest) capture(ctx context.Context, original bool) ([]byte, screenFrame, error) {
-	size, rotation := g.displayGeometry()
+	size, rotation := g.observedDisplayGeometry(ctx)
 	data, frame, err := g.capturePixels(ctx, fullPreview(size), original)
 	if err != nil {
 		return nil, screenFrame{}, err
 	}
-	current, angle := g.displayGeometry()
+	current, angle := g.observedDisplayGeometry(ctx)
 	if (current != (image.Point{}) && current != frame.full) ||
 		(rotation >= 0 && angle >= 0 && angle != rotation) {
 		return nil, screenFrame{}, fmt.Errorf("display changed during capture; inspect the screen again")

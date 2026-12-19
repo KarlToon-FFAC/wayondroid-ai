@@ -65,7 +65,7 @@ func TestTransparentScreenRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(commands) != 2 || commands[0] != "input tap 575 1279" || commands[1] != "input swipe 288 640 0 0 350" {
+	if len(commands) != 2 || commands[0] != "input -d 0 tap 575 1279" || commands[1] != "input -d 0 swipe 288 640 0 0 350" {
 		t.Fatalf("wrong injected points: %v", commands)
 	}
 	write("display.size", "1280 576")
@@ -75,7 +75,7 @@ func TestTransparentScreenRoundTrip(t *testing.T) {
 	if _, err = g.mapUI(content{Type: "text", Text: `<hierarchy width="1280" height="576"><node bounds="[12,20][20,28]"/></hierarchy>`}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = g.call(ctx, "tap", map[string]int{"x": 959, "y": 431}); err != nil || len(commands) != 3 || commands[2] != "input tap 1279 575" {
+	if _, err = g.call(ctx, "tap", map[string]int{"x": 959, "y": 431}); err != nil || len(commands) != 3 || commands[2] != "input -d 0 tap 1279 575" {
 		t.Fatalf("new orientation: %v %v", commands, err)
 	}
 }

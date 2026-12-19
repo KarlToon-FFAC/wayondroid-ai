@@ -8,7 +8,7 @@
 
 - 控制台 APK 位于内嵌系统，包名为 ai.agentos.console。它用自己的 files 目录和 agentosd 交换文本请求与响应，不开放网络端口。
 - 内嵌 Android 的 init 读取 /system/etc/init/agentos.rc，在开机完成时启动 agentosd。程序、配置和独立的 Codex 登录目录在 /data/local/tmp/agentos。替换 ROM 或重新解包 rootfs 后须检查启动项、DNS 和实例数据。
-- Codex 通过 stdio 启动 `agentos-mcp`。工具包括截图、点击、滑动、按键、无障碍写入和 UI 层级。`uiautomator` 不可用时返回 `dumpsys` 的 View Hierarchy，信息可能不完整。
+- Codex 通过 stdio 启动 `agentos-mcp`。输入动作由内嵌 Android 分发，读屏和浮层可使用无障碍服务。`uiautomator` 不可用时返回 `dumpsys` 的 View Hierarchy，信息可能不完整。发布构建在编译 MCP 前执行 `bash scripts/agentos/mcp/systemtouch/build.sh "$ANDROID_HOME/platforms/android-33/android.jar" "$ANDROID_HOME/build-tools/33.0.2/lib/d8.jar"`，把双指手势程序编入 ARM64 二进制。
 - 这是单用户调试原型。任务可能把屏幕内容提供给模型，使用测试帐号和非敏感界面。控制台停止按钮终止当前任务，无法撤销已完成的点击。模型可请求单次操作审批，不能保证每项敏感操作都触发提示。宿主和内嵌系统共享内核。
 
 ## 开发部署
@@ -57,11 +57,15 @@ python install_console.py -t $t --apk "$out/AgentOS.apk" --system-app --no-launc
 | 工具 | 用法 |
 | --- | --- |
 | `ui_dump`、`screenshot` | 按任务选择。读取控件状态和边界时用节点，查看视频、图片或画布可直接截图。 |
-| `input_text` | 聚焦并核对可验证的非密码编辑框后，一次写入完整文本。编辑时保留用户需要的原文。 |
+| `tap`、`double_tap`、`long_press`、`swipe`、`drag`、`key` | 在内嵌系统默认屏上派发触摸和 Android 按键。应用是否响应需要用截图或控件状态复核。 |
+| `two_finger` | 同时移动两条触摸轨迹，用于缩放、旋转及双指滑动。第一个触点从第 1 点移动到第 2 点，第二个从第 3 点移到第 4 点。 |
+| `input_text` | 先点击聚焦普通编辑框。临时系统输入法核对应用和编辑器，通过输入连接一次写入并验证整个文本，随后恢复原输入法。未确认时先查看画面，避免重复操作。 |
 | `run_ui_script` | 在已确认的前台应用内执行 `tap`、`swipe` 和 `wait` 步骤。可设置重复次数和轮次间隔。每次最多 300 步、120 秒，可停止。应用或审批状态变化时结束并重新核对。 |
 | `annotate_screen` | 按屏幕像素绘制圆圈、文字、箭头和自由路径。标注层允许手势穿透，默认显示 12 秒，发送空 `items` 可清除。 |
 | `request_approval` | 显示单次操作的说明，等待用户明确选择。拒绝、取消或超时后停止操作。 |
 | `end_voice_session` | 用户明确要结束通话时调用，作为通话最后一步。静音、打断播报和结束单个任务由各自的控件和流程处理。 |
+
+系统输入仅作用于已验证的内嵌系统，使用其现有权限。内嵌控制台没有接收 AI 操作的无障碍写入接口。已开启的浮层可暂时让出触摸区域并显示轨迹。无需改动实体机键盘。应用可拒绝事件，未提供标准输入连接的控件无法整段输入。敏感输入和系统授权应由用户处理。异常退出时下次启动工具会尝试恢复原键盘，用户已手动切换其他输入法时不覆盖其选择。
 
 ## 已有实例的选配功能
 

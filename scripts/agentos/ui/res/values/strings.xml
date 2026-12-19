@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="accessibility_name">AgentOS 无障碍控制</string>
-    <string name="accessibility_description">让 AgentOS 读取内嵌系统界面并执行点按和滑动。</string>
+    <string name="accessibility_description">用于读取内嵌系统界面、显示悬浮控件和审批提示。手势和输入由内嵌 Android 系统分发。</string>
+    <string name="system_editor_name">AgentOS 系统文字输入</string>
 </resources>

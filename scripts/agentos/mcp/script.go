@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"time"
 )
 
@@ -14,13 +13,14 @@ func scriptTool() toolDefinition {
 	step := map[string]any{"type": "object", "additionalProperties": false, "required": []string{"action"}, "properties": map[string]any{
 		"action": map[string]any{"type": "string", "enum": []string{"tap", "swipe", "wait"}},
 		"x":      integerArgument(0, 65535), "y": integerArgument(0, 65535), "x1": integerArgument(0, 65535), "y1": integerArgument(0, 65535), "x2": integerArgument(0, 65535), "y2": integerArgument(0, 65535), "duration_ms": integerArgument(1, 5000)}}
-	return toolDefinition{"run_ui_script", "Execute a user-requested background sequence on the current guest app only. steps: tap(x,y), swipe(x1,y1,x2,y2,duration_ms), wait(duration_ms). repeat defaults to 1, interval_ms is the delay between rounds. Max 300 steps total, 120s. Waits for completion, cancellable. Do not use on permission dialogs or for unrelated actions.",
+	return toolDefinition{"run_ui_script", "Execute a user-requested sequence on the current guest window. steps: tap(x,y), swipe(x1,y1,x2,y2,duration_ms), wait(duration_ms). Use the same start and end point with a long duration to press and hold. repeat defaults to 1, interval_ms is the delay between rounds. Max 300 steps total, 120s. Waits for completion, cancellable. Do not use on permission dialogs or for unrelated actions.",
 		inputSchema{Type: "object", Properties: map[string]argumentSchema{"steps": {Type: "array", MaxItems: 64, Items: step}, "repeat": integerArgument(1, 300), "interval_ms": integerArgument(0, 5000)}, Required: []string{"steps"}}}
 }
 
 type scriptStep struct {
-	command string
-	delay   time.Duration
+	action string
+	values []int
+	delay  time.Duration
 }
 
 func parseScript(args parsedArguments) ([]scriptStep, error) {
@@ -56,16 +56,16 @@ func parseScript(args parsedArguments) ([]scriptStep, error) {
 			return nil, err
 		}
 		n := parsed.numbers
-		command := fmt.Sprintf("tap %d %d", n["x"], n["y"])
+		values := []int{n["x"], n["y"]}
 		if name == "swipe" {
 			ms := n["duration_ms"]
 			if ms == 0 {
 				ms = 300
 			}
 			roundDuration += time.Duration(ms) * time.Millisecond
-			command = fmt.Sprintf("swipe %d %d %d %d %d", n["x1"], n["y1"], n["x2"], n["y2"], ms)
+			values = []int{n["x1"], n["y1"], n["x2"], n["y2"], ms}
 		}
-		plan = append(plan, scriptStep{command: command})
+		plan = append(plan, scriptStep{action: name, values: values})
 	}
 	interval := time.Duration(args.numbers["interval_ms"]) * time.Millisecond
 	if roundDuration*time.Duration(repeat)+interval*time.Duration(repeat-1) > scriptMaxDuration {
@@ -90,7 +90,10 @@ func (g guest) runScript(ctx context.Context, args parsedArguments) (content, er
 		return content{}, err
 	}
 	defer lock.Close()
-	args, err = g.screenActions("run_ui_script", args)
+	if err := g.checkApprovalPending(); err != nil {
+		return content{}, err
+	}
+	args, err = g.screenActions(ctx, "run_ui_script", args)
 	if err != nil {
 		return content{}, err
 	}
@@ -100,9 +103,9 @@ func (g guest) runScript(ctx context.Context, args parsedArguments) (content, er
 	}
 	ctx, cancel := context.WithTimeout(ctx, scriptMaxDuration)
 	defer cancel()
-	id, err := requestID()
+	foreground, err := g.systemForeground(ctx)
 	if err != nil {
-		return content{}, err
+		return content{}, fmt.Errorf("script could not identify the initial guest window: %w", err)
 	}
 	count := 0
 	for _, step := range plan {
@@ -117,15 +120,8 @@ func (g guest) runScript(ctx context.Context, args parsedArguments) (content, er
 			}
 			continue
 		}
-		if err = g.checkApprovalPending(); err != nil {
-			return content{}, err
-		}
-		if err = g.checkFrame(); err != nil {
-			return content{}, err
-		}
-		command := strings.Join([]string{"script", id, step.command}, " ")
-		if _, handled, e := g.accessibility(ctx, command); e != nil || !handled {
-			return content{}, fmt.Errorf("script stopped after %d gestures: %v (service connected: %t)", count, e, handled)
+		if _, err := g.systemInputInWindow(ctx, foreground, step.action, step.values...); err != nil {
+			return content{}, fmt.Errorf("script stopped after %d gestures: %w", count, err)
 		}
 		count++
 	}

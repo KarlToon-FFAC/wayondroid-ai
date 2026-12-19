@@ -55,6 +55,12 @@ func main() {
 		fmt.Fprintln(os.Stderr, "agentos-mcp:", err)
 		os.Exit(1)
 	}
+	if lock, err := guest.actionLock(); err == nil {
+		if guest.restoreKeyboard() != nil {
+			fmt.Fprintln(os.Stderr, "agentos-mcp: guest keyboard recovery pending")
+		}
+		lock.Close()
+	}
 	if err := serve(ctx, os.Stdin, os.Stdout, guest); err != nil {
 		fmt.Fprintln(os.Stderr, "agentos-mcp:", err)
 		os.Exit(1)
@@ -250,6 +256,12 @@ func swipeArguments() map[string]argumentSchema {
 	return properties
 }
 
+func gestureArguments(minimum, maximum int, fields ...string) map[string]argumentSchema {
+	properties := coordinates(fields...)
+	properties["duration_ms"] = integerArgument(minimum, maximum)
+	return properties
+}
+
 var tools = []toolDefinition{
 	{"end_voice_session", "End the current AgentOS voice conversation and release the microphone only when the user intends to end the call. Do not use for questions, quotations, negation, muting, interrupting a reply or stopping an unrelated task. This must be the final action of the call.", inputSchema{Type: "object", Properties: map[string]argumentSchema{}}},
 	scriptTool(), annotationTool(),
@@ -261,9 +273,17 @@ var tools = []toolDefinition{
 		inputSchema{Type: "object", Properties: coordinates("x", "y"), Required: []string{"x", "y"}}},
 	{"swipe", "Swipe between two Android screen coordinates identified from the screen or accessibility bounds. Duration defaults to 300 ms.",
 		inputSchema{Type: "object", Properties: swipeArguments(), Required: []string{"x1", "y1", "x2", "y2"}}},
+	{"long_press", "Hold a point on the guest touchscreen. Default duration 900 ms.",
+		inputSchema{Type: "object", Properties: gestureArguments(400, 5000, "x", "y"), Required: []string{"x", "y"}}},
+	{"double_tap", "Double tap a point in the same guest app. Verify the result on screen.",
+		inputSchema{Type: "object", Properties: coordinates("x", "y"), Required: []string{"x", "y"}}},
+	{"drag", "Hold and drag an object between two points. Total time includes the initial long press. Default 1500 ms.",
+		inputSchema{Type: "object", Properties: gestureArguments(800, 5000, "x1", "y1", "x2", "y2"), Required: []string{"x1", "y1", "x2", "y2"}}},
+	{"two_finger", "Move two fingers simultaneously for pinch zoom, rotate or two-finger scrolling. Finger A moves from (x1,y1) to (x2,y2), B from (x3,y3) to (x4,y4). Use the latest screen coordinates. Default duration 450 ms.",
+		inputSchema{Type: "object", Properties: gestureArguments(100, 3000, "x1", "y1", "x2", "y2", "x3", "y3", "x4", "y4"), Required: []string{"x1", "y1", "x2", "y2", "x3", "y3", "x4", "y4"}}},
 	{"key", "Send an Android keycode to the guest. Examples are 4 for Back and 66 for Enter.",
-		inputSchema{Type: "object", Properties: map[string]argumentSchema{"keycode": integerArgument(1, 1000)}, Required: []string{"keycode"}}},
-	{"input_text", "Replace the contents of the currently focused, visible, enabled, non-password editable field with this exact Unicode text. Supports multiline text and does not type through the keyboard. Requires the accessibility service and a focused editable field.",
+		inputSchema{Type: "object", Properties: map[string]argumentSchema{"keycode": integerArgument(1, maxGuestKeycode)}, Required: []string{"keycode"}}},
+	{"input_text", "Replace all text in the currently focused ordinary guest text editor through Android's input method service. Tap the field first even if it is missing from ui_dump. Supports Unicode and multiline text. Does not press Send. Inspect the screen before retrying an unconfirmed write. Excludes passwords and sensitive editors.",
 		inputSchema{Type: "object", Properties: map[string]argumentSchema{"text": {Type: "string", MinLength: 1, MaxLength: 16000}}, Required: []string{"text"}}},
 	{"request_approval", "Ask the user to approve one specific guest operation when confirmation is needed. This only asks and never performs the operation.",
 		inputSchema{Type: "object", Properties: map[string]argumentSchema{"operation": {Type: "string", MinLength: 1, MaxLength: 200}}, Required: []string{"operation"}}},

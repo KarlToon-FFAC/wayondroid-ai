@@ -15,6 +15,14 @@ approval_mode = "approve"
 approval_mode = "approve"
 [mcp_servers.agentos.tools.swipe]
 approval_mode = "approve"
+[mcp_servers.agentos.tools.long_press]
+approval_mode = "approve"
+[mcp_servers.agentos.tools.double_tap]
+approval_mode = "approve"
+[mcp_servers.agentos.tools.drag]
+approval_mode = "approve"
+[mcp_servers.agentos.tools.two_finger]
+approval_mode = "approve"
 [mcp_servers.agentos.tools.input_text]
 approval_mode = "approve"
 

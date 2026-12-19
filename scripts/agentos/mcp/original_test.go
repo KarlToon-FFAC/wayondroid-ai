@@ -71,7 +71,7 @@ func TestOriginalScreenshotIsOptIn(t *testing.T) {
 		if err != nil || g.frame.view != want {
 			t.Fatalf("wrong geometry %+v", g.frame)
 		}
-		if r := call("tap", fmt.Sprintf(`{"x":%d,"y":%d}`, want.X-1, want.Y-1)); r.IsError || taps[len(taps)-1] != "input tap 575 1279" {
+		if r := call("tap", fmt.Sprintf(`{"x":%d,"y":%d}`, want.X-1, want.Y-1)); r.IsError || taps[len(taps)-1] != "input -d 0 tap 575 1279" {
 			t.Fatalf("wrong tap %v", taps)
 		}
 	}

@@ -18,9 +18,9 @@ func TestRunUIScriptPlan(t *testing.T) {
 	args := toolArguments(t, "run_ui_script", `{"steps":[{"action":"tap","x":0,"y":10},{"action":"wait","duration_ms":3},{"action":"swipe","x1":1,"y1":2,"x2":3,"y2":4}],"repeat":2,"interval_ms":7}`)
 	plan, err := parseScript(args)
 	want := []scriptStep{
-		{command: "tap 0 10"}, {delay: 3 * time.Millisecond}, {command: "swipe 1 2 3 4 300"},
+		{action: "tap", values: []int{0, 10}}, {delay: 3 * time.Millisecond}, {action: "swipe", values: []int{1, 2, 3, 4, 300}},
 		{delay: 7 * time.Millisecond},
-		{command: "tap 0 10"}, {delay: 3 * time.Millisecond}, {command: "swipe 1 2 3 4 300"},
+		{action: "tap", values: []int{0, 10}}, {delay: 3 * time.Millisecond}, {action: "swipe", values: []int{1, 2, 3, 4, 300}},
 	}
 	if err != nil || !reflect.DeepEqual(plan, want) {
 		t.Fatalf("plan %v, want %v, err %v", plan, want, err)
@@ -41,88 +41,74 @@ func TestRunUIScriptPlan(t *testing.T) {
 	}
 }
 
-func TestRunUIScriptKeepsOneScopeAndStopsOnRejection(t *testing.T) {
-	g := accessibilityFixture(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	request := filepath.Join(g.a11yDirectory, "a11y.request")
-	reply := filepath.Join(g.a11yDirectory, "a11y.response")
-	args := toolArguments(t, "run_ui_script", `{"steps":[{"action":"tap","x":1,"y":2},{"action":"tap","x":3,"y":4},{"action":"tap","x":5,"y":6}]}`)
-	done := make(chan error, 1)
-	go func() {
-		_, err := g.runScript(ctx, args)
-		done <- err
-	}()
+const scriptForeground = "mCurrentFocus=Window{1234567 u0 com.example/.MainActivity}\n"
 
-	var previous string
-	var scriptID string
-	for i, command := range []string{"tap 1 2", "tap 3 4"} {
-		raw := waitToolRequest(t, ctx, request, previous)
-		parts := strings.Split(strings.TrimSuffix(raw, "\n"), "\n")
-		if len(parts) != 2 || !isToolHexID(parts[1]) {
-			t.Fatalf("invalid request %q", raw)
+func TestRunUIScriptStopsWhenForegroundWindowChanges(t *testing.T) {
+	args := toolArguments(t, "run_ui_script", `{"steps":[{"action":"tap","x":1,"y":2},{"action":"tap","x":3,"y":4},{"action":"tap","x":5,"y":6}]}`)
+	for _, foreground := range []string{
+		"mCurrentFocus=Window{1234568 u0 com.example/.SettingsActivity}\n",
+		"mCurrentFocus=Window{1234568 u0 com.other/.MainActivity}\n",
+		"mCurrentFocus=Window{1234568 u0 com.android.permissioncontroller/.GrantPermissionsActivity}\n",
+		"mCurrentFocus=null\n",
+	} {
+		g := accessibilityFixture(t)
+		var commands []string
+		g.run = func(_ context.Context, _ int, name string, args ...string) ([]byte, error) {
+			switch name {
+			case "getprop":
+				return []byte(guestProduct), nil
+			case "dumpsys":
+				if len(commands) == 0 {
+					return []byte(scriptForeground), nil
+				}
+				return []byte(foreground), nil
+			case "cmd":
+				commands = append(commands, strings.Join(args, " "))
+				return nil, nil
+			default:
+				return nil, fmt.Errorf("unexpected command %s", name)
+			}
 		}
-		words := strings.SplitN(parts[0], " ", 3)
-		if len(words) != 3 || words[0] != "script" || !isToolHexID(words[1]) || words[2] != command {
-			t.Fatalf("invalid scoped command %q", raw)
+		_, err := g.runScript(context.Background(), args)
+		if err == nil || !strings.Contains(err.Error(), "after 1 gestures") ||
+			!reflect.DeepEqual(commands, []string{"input -d 0 tap 1 2"}) {
+			t.Fatalf("incorrect script result for %q: %v, commands %v", foreground, err, commands)
 		}
-		if i == 0 {
-			scriptID = words[1]
-		} else if words[1] != scriptID {
-			t.Fatal("script lost its foreground scope between gestures")
-		}
-		status := "OK\n" + parts[1] + "\n"
-		if i == 1 {
-			status = "ERROR\n" + parts[1] + "\nForeground application changed"
-		}
-		if err := writeConsoleRequest(reply, status); err != nil {
-			t.Fatal(err)
-		}
-		previous = raw
+		assertToolRequestAbsent(t, filepath.Join(g.a11yDirectory, "a11y.request"))
 	}
-	select {
-	case err := <-done:
-		if err == nil || !strings.Contains(err.Error(), "after 1 gestures") || !strings.Contains(err.Error(), "Foreground application changed") {
-			t.Fatalf("unexpected script error: %v", err)
-		}
-	case <-ctx.Done():
-		t.Fatal("script did not stop on rejected gesture")
-	}
-	assertToolRequestAbsent(t, request)
 }
 
 func TestRunUIScriptCancelsWait(t *testing.T) {
 	g := accessibilityFixture(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	request := filepath.Join(g.a11yDirectory, "a11y.request")
-	reply := filepath.Join(g.a11yDirectory, "a11y.response")
+	gestures := make(chan string, 2)
+	g.run = func(_ context.Context, _ int, name string, args ...string) ([]byte, error) {
+		switch name {
+		case "getprop":
+			return []byte(guestProduct), nil
+		case "dumpsys":
+			return []byte(scriptForeground), nil
+		case "cmd":
+			gestures <- strings.Join(args, " ")
+			return nil, nil
+		default:
+			return nil, fmt.Errorf("unexpected command %s", name)
+		}
+	}
 	args := toolArguments(t, "run_ui_script", `{"steps":[{"action":"tap","x":1,"y":2},{"action":"wait","duration_ms":5000},{"action":"tap","x":3,"y":4}]}`)
 	done := make(chan error, 1)
 	go func() {
 		_, err := g.runScript(ctx, args)
 		done <- err
 	}()
-	lines := strings.Split(waitToolRequest(t, ctx, request, ""), "\n")
-	if len(lines) != 3 || !isToolHexID(lines[1]) {
-		t.Fatalf("unexpected initial request %q", lines)
-	}
-	if err := writeConsoleRequest(reply, "OK\n"+lines[1]+"\n"); err != nil {
-		t.Fatal(err)
-	}
-	ticker := time.NewTicker(5 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		if _, err := os.Lstat(request); errors.Is(err, os.ErrNotExist) {
-			break
-		} else if err != nil {
-			t.Fatal(err)
+	select {
+	case command := <-gestures:
+		if command != "input -d 0 tap 1 2" {
+			t.Fatalf("unexpected initial gesture %q", command)
 		}
-		select {
-		case <-ctx.Done():
-			t.Fatal("first gesture did not finish before cancellation")
-		case <-ticker.C:
-		}
+	case <-ctx.Done():
+		t.Fatal("first gesture did not finish before cancellation")
 	}
 	cancel()
 	select {
@@ -133,7 +119,65 @@ func TestRunUIScriptCancelsWait(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("script wait did not cancel promptly")
 	}
-	assertToolRequestAbsent(t, request)
+	if len(gestures) != 0 {
+		t.Fatal("script injected another gesture after cancellation")
+	}
+	assertToolRequestAbsent(t, filepath.Join(g.a11yDirectory, "a11y.request"))
+}
+
+func TestRunUIScriptUsesSystemInputWithWaitsAndRepeats(t *testing.T) {
+	g := accessibilityFixture(t)
+	if err := os.Remove(filepath.Join(g.a11yDirectory, "a11y.enabled")); err != nil {
+		t.Fatal(err)
+	}
+	var commands []string
+	var calls []time.Time
+	g.run = func(_ context.Context, _ int, name string, args ...string) ([]byte, error) {
+		switch name {
+		case "getprop":
+			return []byte(guestProduct), nil
+		case "dumpsys":
+			return []byte(scriptForeground), nil
+		case "cmd":
+			commands = append(commands, strings.Join(args, " "))
+			calls = append(calls, time.Now())
+			return nil, nil
+		default:
+			return nil, fmt.Errorf("unexpected command %s", name)
+		}
+	}
+	args := toolArguments(t, "run_ui_script", `{"steps":[{"action":"tap","x":1,"y":2},{"action":"wait","duration_ms":10},{"action":"swipe","x1":3,"y1":4,"x2":3,"y2":4,"duration_ms":800}],"repeat":2,"interval_ms":12}`)
+	got, err := g.runScript(context.Background(), args)
+	want := []string{"input -d 0 tap 1 2", "input -d 0 swipe 3 4 3 4 800", "input -d 0 tap 1 2", "input -d 0 swipe 3 4 3 4 800"}
+	if err != nil || got.Text != "Completed 4 guest gestures." || !reflect.DeepEqual(commands, want) {
+		t.Fatalf("script got %v, %v with commands %v", got, err, commands)
+	}
+	if calls[1].Sub(calls[0]) < 10*time.Millisecond || calls[2].Sub(calls[1]) < 12*time.Millisecond || calls[3].Sub(calls[2]) < 10*time.Millisecond {
+		t.Fatal("script skipped a wait or interval")
+	}
+	assertToolRequestAbsent(t, filepath.Join(g.a11yDirectory, "a11y.request"))
+}
+
+func TestRunUIScriptChecksApprovalBeforeEveryGesture(t *testing.T) {
+	g := accessibilityFixture(t)
+	var count int
+	g.run = func(_ context.Context, _ int, name string, _ ...string) ([]byte, error) {
+		switch name {
+		case "getprop":
+			return []byte(guestProduct), nil
+		case "dumpsys":
+			return []byte(scriptForeground), nil
+		case "cmd":
+			count++
+			return nil, os.WriteFile(filepath.Join(g.a11yDirectory, "approval.request"), nil, 0600)
+		default:
+			return nil, fmt.Errorf("unexpected command %s", name)
+		}
+	}
+	args := toolArguments(t, "run_ui_script", `{"steps":[{"action":"tap","x":1,"y":2},{"action":"tap","x":3,"y":4}]}`)
+	if _, err := g.runScript(context.Background(), args); err == nil || !strings.Contains(err.Error(), "approval is pending") || count != 1 {
+		t.Fatalf("script did not stop before the next gesture: %v, count=%d", err, count)
+	}
 }
 
 func TestAnnotateScreenShapesAndValidation(t *testing.T) {

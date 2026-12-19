@@ -106,15 +106,6 @@ jobs:
           readelf -h "$target" | grep -Eq 'Machine: +AArch64'
           install -Dm644 "$target" "$GITHUB_WORKSPACE/app/src/main/assets/agentosd-linux-arm64"
 
-      - name: Test and bundle guest Computer Use tools
-        working-directory: scripts/agentos/mcp
-        run: |
-          set -euo pipefail
-          go test -mod=readonly ./...
-          target="$GITHUB_WORKSPACE/app/src/main/assets/agentos-mcp-linux-arm64"
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -mod=readonly -trimpath -o "$target" .
-          readelf -h "$target" | grep -Eq 'Machine: +AArch64'
-
       - name: Prepare existing Android SDK or install command-line tools
         shell: bash
         run: |
@@ -126,8 +117,23 @@ jobs:
           chmod +x gradlew scripts/ci/setup-android-sdk.sh tawcroot/build.sh scripts/agentos/ui/build.sh
           ANDROID_SDK_NATIVE=true bash scripts/ci/setup-android-sdk.sh
           sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          "$sdkmanager" --install "platforms;android-37.0" "build-tools;37.0.0"
+          "$sdkmanager" --install "platforms;android-37.0" "build-tools;37.0.0" "platforms;android-33" "build-tools;33.0.2"
           "$sdkmanager" --list_installed
+
+      - name: Test and bundle guest Computer Use tools
+        working-directory: scripts/agentos/mcp
+        run: |
+          set -euo pipefail
+          android_jar="$ANDROID_HOME/platforms/android-33/android.jar"
+          bash systemtouch/build.sh "$android_jar" "$ANDROID_HOME/build-tools/33.0.2/lib/d8.jar"
+          test -s systemtouch/classes.dex
+          editor_tests="$(mktemp -d)"
+          javac --release 8 -encoding UTF-8 -cp "$android_jar" -d "$editor_tests" ../ui/src/ai/agentos/console/SystemEditorText.java ../ui/tests/SystemEditorTextTest.java
+          java -ea -cp "$editor_tests" ai.agentos.console.SystemEditorTextTest
+          go test -mod=readonly ./...
+          target="$GITHUB_WORKSPACE/app/src/main/assets/agentos-mcp-linux-arm64"
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -mod=readonly -trimpath -o "$target" .
+          readelf -h "$target" | grep -Eq 'Machine: +AArch64'
 
       - name: Compute monotonic release metadata
         shell: bash

@@ -1,24 +1,19 @@
 package ai.agentos.console;
 
 import android.accessibilityservice.AccessibilityService;
-import android.accessibilityservice.GestureDescription;
 import android.Manifest;
-import android.graphics.Path;
 import android.graphics.Rect;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.os.Build;
-import android.os.Bundle;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.text.InputType;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.util.Xml;
-import android.view.Choreographer;
 import android.view.Display;
-import android.view.KeyEvent;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -30,12 +25,8 @@ import org.xmlpull.v1.XmlSerializer;
 import java.io.File;
 import java.io.IOException;
 import java.io.StringWriter;
-import java.nio.ByteBuffer;
-import java.nio.charset.CharacterCodingException;
-import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import android.util.Base64;
 
 public final class GuestAccessibilityService extends AccessibilityService {
     private static final String TAG = "AgentOSAccessibility";
@@ -43,8 +34,6 @@ public final class GuestAccessibilityService extends AccessibilityService {
     private static final int MAX_DEPTH = 24;
     private static final int MAX_XML_CHARS = 40_000;
     private static final int MAX_REQUEST_BYTES = 128 * 1024;
-    private static final int MAX_TEXT_BYTES = 64 * 1024;
-    private static final long GESTURE_CALLBACK_GRACE_MS = 2_000;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable poll = this::poll;
     private final DisplayMetrics displayMetrics = new DisplayMetrics();
@@ -58,7 +47,7 @@ public final class GuestAccessibilityService extends AccessibilityService {
     private int publishedRotation;
     private static volatile boolean serviceConnected;
     private boolean connected;
-    private PendingGesture pendingGesture;
+    private SystemInputOverlay inputOverlay;
     private long lastHeartbeat;
     private long lastPermissionCheck;
     private FloatingConsole floating;
@@ -77,7 +66,6 @@ public final class GuestAccessibilityService extends AccessibilityService {
         publishedWidth = 0;
         publishedHeight = 0;
         connected = false;
-        if (pendingGesture != null) pendingGesture.finish(false, "Accessibility service reconnected");
         connected = true;
         serviceConnected = true;
         publishDisplayGeometry();
@@ -94,10 +82,12 @@ public final class GuestAccessibilityService extends AccessibilityService {
         clipboard.start();
         handler.removeCallbacks(poll);
         handler.post(poll);
+        if (inputOverlay != null) inputOverlay.close();
         if (floating != null) floating.close();
         floating = new FloatingConsole(this);
         try {
             floating.show();
+            inputOverlay = new SystemInputOverlay(this, floating, feedback);
         } catch (WindowManager.BadTokenException error) {
             Log.w(TAG, "Could not add accessibility overlay", error);
         }
@@ -136,8 +126,8 @@ public final class GuestAccessibilityService extends AccessibilityService {
         connected = false;
         serviceConnected = false;
         handler.removeCallbacks(poll);
+        if (inputOverlay != null) { inputOverlay.close(); inputOverlay = null; }
         if (clipboard != null) clipboard.close();
-        if (pendingGesture != null) pendingGesture.finish(false, "Accessibility service disconnected");
         if (marker != null) marker.delete();
         if (displaySize != null) displaySize.delete();
         if (approval != null) {
@@ -243,7 +233,8 @@ public final class GuestAccessibilityService extends AccessibilityService {
             }
             lastHeartbeat = now;
         }
-        boolean awaitingApproval = approval.update(pendingGesture == null);
+        if (inputOverlay != null) inputOverlay.tick(now);
+        boolean awaitingApproval = approval.update(inputOverlay == null || !inputOverlay.busy());
         consumeSwitch(awaitingApproval || (feedback != null && feedback.isPermissionWindow()));
         boolean settingsForeground = SettingsActivity.isForeground();
         boolean consoleForeground = ConsoleActivity.isForeground() || settingsForeground;
@@ -257,7 +248,7 @@ public final class GuestAccessibilityService extends AccessibilityService {
                     || (feedback != null && feedback.isPermissionWindow()));
         }
         clipboard.poll();
-        if (pendingGesture == null && !clipboard.isPullActive() && request.renameTo(claimed)) {
+        if (!clipboard.isPullActive() && request.renameTo(claimed)) {
             receive(awaitingApproval);
         }
         handler.postDelayed(poll, 200);
@@ -308,260 +299,13 @@ public final class GuestAccessibilityService extends AccessibilityService {
             if (awaitingApproval) {
                 reply(id, false, "Action approval is awaiting an on-screen decision");
             } else {
-                execute(lines[0].trim().split("\\s+"), id, null);
+                if (!"dump".equals(lines[0].trim())) throw new IOException("Read-only service. Update the guest system tools.");
+                reply(id, true, dump());
             }
         } catch (IOException | IllegalArgumentException | SecurityException error) {
             reply(id, false, error.getMessage() == null ? "Accessibility request failed" : error.getMessage());
         } finally {
             claimed.delete();
-        }
-    }
-
-    private String scriptId = "";
-    private String scriptPackage = "";
-
-    private void checkScriptWindow(String stepScriptId) throws IOException {
-        AccessibilityNodeInfo root = getRootInActiveWindow();
-        if (root == null) throw new IOException("No active window for script");
-        try {
-            CharSequence pkg = root.getPackageName();
-            if (pkg == null || pkg.length() == 0 || isPermissionController(pkg)
-                    || getPackageName().contentEquals(pkg) || "com.android.systemui".contentEquals(pkg)) {
-                throw new IOException("Script cannot run in this window");
-            }
-            if (!stepScriptId.equals(scriptId)) {
-                scriptId = stepScriptId;
-                scriptPackage = pkg.toString();
-            } else if (!scriptPackage.contentEquals(pkg)) {
-                throw new IOException("Foreground application changed");
-            }
-        } finally {
-            root.recycle();
-        }
-    }
-
-    private void execute(String[] args, String id, String stepScriptId) throws IOException {
-        if (SettingsActivity.isForeground() && !"dump".equals(args[0]) && !"key".equals(args[0])) {
-            throw new IllegalArgumentException("AgentOS settings require direct user interaction");
-        }
-        switch (args[0]) {
-            case "script":
-                if (args.length < 3 || !args[1].matches("[a-f0-9]{32}")
-                        || !("tap".equals(args[2]) || "swipe".equals(args[2]))) {
-                    throw new IllegalArgumentException("Invalid automation step");
-                }
-                checkScriptWindow(args[1]);
-                execute(java.util.Arrays.copyOfRange(args, 2, args.length), id, args[1]);
-                break;
-            case "dump":
-                requireCount(args, 1);
-                reply(id, true, dump());
-                break;
-            case "tap":
-                requireCount(args, 3);
-                gesture(id, stepScriptId, Integer.parseInt(args[1]), Integer.parseInt(args[2]),
-                        Integer.parseInt(args[1]), Integer.parseInt(args[2]), 55);
-                break;
-            case "swipe":
-                requireCount(args, 6);
-                gesture(id, stepScriptId, Integer.parseInt(args[1]), Integer.parseInt(args[2]),
-                        Integer.parseInt(args[3]), Integer.parseInt(args[4]), Long.parseLong(args[5]));
-                break;
-            case "key":
-                requireCount(args, 2);
-                int keyCode = Integer.parseInt(args[1]);
-                int action = globalAction(keyCode);
-                boolean performed = performGlobalAction(action);
-                if (performed && feedback != null) feedback.key(keyCode);
-                reply(id, performed, performed ? "" : "System action is unavailable");
-                break;
-            case "text":
-                requireCount(args, 2);
-                setFocusedText(id, args[1]);
-                break;
-            default:
-                throw new IllegalArgumentException("Unsupported accessibility command");
-        }
-    }
-
-    private void setFocusedText(String id, String encoded) throws IOException {
-        if (encoded.length() > ((MAX_TEXT_BYTES + 2) / 3) * 4) {
-            throw new IllegalArgumentException("Text is too long");
-        }
-        byte[] bytes;
-        try {
-            bytes = Base64.decode(encoded, Base64.NO_WRAP);
-        } catch (IllegalArgumentException error) {
-            throw new IllegalArgumentException("Text payload is not valid Base64");
-        }
-        if (bytes.length == 0 || bytes.length > MAX_TEXT_BYTES) {
-            throw new IllegalArgumentException("Text must be between 1 byte and 64 KiB");
-        }
-
-        final String text;
-        try {
-            text = StandardCharsets.UTF_8.newDecoder()
-                    .onMalformedInput(CodingErrorAction.REPORT)
-                    .onUnmappableCharacter(CodingErrorAction.REPORT)
-                    .decode(ByteBuffer.wrap(bytes)).toString();
-        } catch (CharacterCodingException error) {
-            throw new IllegalArgumentException("Text payload is not valid UTF-8");
-        }
-        for (int offset = 0; offset < text.length();) {
-            int codePoint = text.codePointAt(offset);
-            if (codePoint == 0 || (Character.isISOControl(codePoint)
-                    && codePoint != '\n' && codePoint != '\r' && codePoint != '\t')) {
-                throw new IllegalArgumentException("Text contains an unsupported control character");
-            }
-            offset += Character.charCount(codePoint);
-        }
-
-        AccessibilityNodeInfo root = getRootInActiveWindow();
-        if (root == null) throw new IOException("No active window is available");
-        AccessibilityNodeInfo target = null;
-        try {
-            if (isPermissionController(root.getPackageName())) {
-                throw new IllegalArgumentException("Text entry is unavailable on system permission screens");
-            }
-            target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
-            if (target == null || !target.isFocused() || !target.isEditable()
-                    || !target.isEnabled() || !target.isVisibleToUser()) {
-                throw new IllegalArgumentException("Focus an enabled, visible editable field first");
-            }
-            if (isPassword(target)) {
-                throw new IllegalArgumentException("Text entry is not allowed in password fields");
-            }
-
-            Bundle arguments = new Bundle();
-            arguments.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
-            if (!target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)) {
-                throw new IOException("The focused field rejected the text");
-            }
-            if (!target.refresh() || !text.contentEquals(target.getText())) {
-                throw new IOException("Text entry could not be verified");
-            }
-            reply(id, true, "");
-        } finally {
-            if (target != null) target.recycle();
-            root.recycle();
-        }
-    }
-
-    private void requireCount(String[] args, int count) {
-        if (args.length != count) throw new IllegalArgumentException("Incorrect argument count");
-    }
-
-    private int globalAction(int keyCode) {
-        switch (keyCode) {
-            case KeyEvent.KEYCODE_HOME: return GLOBAL_ACTION_HOME;
-            case KeyEvent.KEYCODE_BACK: return GLOBAL_ACTION_BACK;
-            case KeyEvent.KEYCODE_APP_SWITCH: return GLOBAL_ACTION_RECENTS;
-            default: throw new IllegalArgumentException("Unsupported global key");
-        }
-    }
-
-    private void gesture(String id, String stepScriptId, int x1, int y1, int x2, int y2, long duration) {
-        updateDisplayMetrics();
-        if (x1 < 0 || x1 >= displayMetrics.widthPixels || x2 < 0 || x2 >= displayMetrics.widthPixels
-                || y1 < 0 || y1 >= displayMetrics.heightPixels || y2 < 0 || y2 >= displayMetrics.heightPixels) {
-            throw new IllegalArgumentException("Coordinates are outside the display");
-        }
-        if (duration < 1 || duration > GestureDescription.getMaxGestureDuration()) {
-            throw new IllegalArgumentException("Gesture duration is outside the supported range");
-        }
-        Path path = new Path();
-        path.moveTo(x1, y1);
-        path.lineTo(x2, y2);
-        GestureDescription gesture = new GestureDescription.Builder()
-                .addStroke(new GestureDescription.StrokeDescription(path, 0, duration)).build();
-        // Android cancels active touches when dispatchGesture starts a new gesture.
-        if (floating != null && floating.isDockPressed()) {
-            reply(id, false, "The floating control is being held");
-            return;
-        }
-        PendingGesture operation = new PendingGesture(id, floating);
-        pendingGesture = operation;
-        handler.postDelayed(operation.timeout, duration + GESTURE_CALLBACK_GRACE_MS);
-        Runnable dispatch = () -> {
-            if (pendingGesture != operation) return;
-            if (operation.dock != null && operation.dock.isDockPressed()) {
-                operation.finish(false, "The floating control is being held");
-                return;
-            }
-            try {
-                if (!dispatchGesture(gesture, operation, handler)) {
-                    operation.finish(false, "Unable to dispatch gesture");
-                    return;
-                }
-            } catch (RuntimeException error) {
-                operation.finish(false, "Unable to dispatch gesture");
-                Log.w(TAG, "Could not dispatch accessibility gesture", error);
-                return;
-            }
-            operation.dispatched = true;
-            if (feedback != null) feedback.gesture(x1, y1, x2, y2, duration);
-        };
-        try {
-            if (operation.dock == null || !operation.dock.prepareGesture(x1, y1, x2, y2)) {
-                dispatch.run();
-                return;
-            }
-            // Let the window traversal and the following frame publish the input flags first.
-            Choreographer choreographer = Choreographer.getInstance();
-            choreographer.postFrameCallback(frame -> choreographer.postFrameCallback(nextFrame -> {
-                if (pendingGesture != operation) return;
-                try {
-                    if (approval.update(false)) throw new IOException("Action approval is awaiting an on-screen decision");
-                    if (SettingsActivity.isForeground()) throw new IOException("AgentOS settings require direct user interaction");
-                    if (stepScriptId != null) checkScriptWindow(stepScriptId);
-                } catch (IOException error) {
-                    operation.finish(false, error.getMessage());
-                    return;
-                } catch (RuntimeException error) {
-                    operation.finish(false, "Unable to verify gesture target");
-                    Log.w(TAG, "Could not verify accessibility gesture target", error);
-                    return;
-                }
-                dispatch.run();
-            }));
-        } catch (RuntimeException error) {
-            operation.finish(false, "Unable to make the floating control touch-through");
-            Log.w(TAG, "Could not prepare floating control for gesture", error);
-        }
-    }
-
-    private final class PendingGesture extends GestureResultCallback {
-        final String id;
-        final FloatingConsole dock;
-        final Runnable timeout = () -> finish(false, "Gesture did not finish in time");
-        boolean dispatched;
-
-        PendingGesture(String id, FloatingConsole dock) {
-            this.id = id;
-            this.dock = dock;
-        }
-
-        @Override public void onCompleted(GestureDescription description) {
-            finish(true, "");
-        }
-
-        @Override public void onCancelled(GestureDescription description) {
-            finish(false, "Gesture was cancelled");
-        }
-
-        void finish(boolean success, String details) {
-            if (pendingGesture != this) return;
-            pendingGesture = null;
-            handler.removeCallbacks(timeout);
-            if (dock != null) {
-                try {
-                    dock.restoreDockTouch();
-                } catch (RuntimeException error) {
-                    Log.w(TAG, "Could not restore floating control touch", error);
-                }
-            }
-            if (!success && dispatched && feedback != null) feedback.cancelledGesture();
-            if (connected) reply(id, success, details);
         }
     }
 
@@ -583,7 +327,7 @@ public final class GuestAccessibilityService extends AccessibilityService {
     }
 
     private boolean isProtectedClipboardWindow() {
-        if (!connected || pendingGesture != null || approval.update(false)
+        if (!connected || (inputOverlay != null && inputOverlay.busy()) || approval.update(false)
                 || feedback.isPermissionWindow()) return true;
         // The clipboard chip may be focused while a permission dialog is still visible beneath it.
         boolean permissionWindow = false;

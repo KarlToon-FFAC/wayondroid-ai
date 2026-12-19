@@ -10,9 +10,11 @@ import (
 
 func gestureCoordinatePairs(action string) [][2]string {
 	switch action {
-	case "tap":
+	case "tap", "double_tap", "long_press":
 		return [][2]string{{"x", "y"}}
-	case "swipe":
+	case "two_finger":
+		return [][2]string{{"x1", "y1"}, {"x2", "y2"}, {"x3", "y3"}, {"x4", "y4"}}
+	case "swipe", "drag":
 		return [][2]string{{"x1", "y1"}, {"x2", "y2"}}
 	default:
 		return nil
@@ -21,7 +23,7 @@ func gestureCoordinatePairs(action string) [][2]string {
 
 func (f screenFrame) mapActions(name string, args parsedArguments) (parsedArguments, error) {
 	switch name {
-	case "tap", "swipe":
+	case "tap", "swipe", "drag", "long_press", "double_tap", "two_finger":
 		args.numbers = maps.Clone(args.numbers)
 		for _, pair := range gestureCoordinatePairs(name) {
 			x, y, err := f.point(args.numbers[pair[0]], args.numbers[pair[1]])

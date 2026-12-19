@@ -47,9 +47,9 @@ func TestMapScreenshotScript(t *testing.T) {
 	}
 	plan, err := parseScript(mapped)
 	want := []scriptStep{
-		{command: "tap 100 220"}, {delay: 3 * time.Millisecond}, {command: "swipe 102 204 106 208 300"},
+		{action: "tap", values: []int{100, 220}}, {delay: 3 * time.Millisecond}, {action: "swipe", values: []int{102, 204, 106, 208, 300}},
 		{delay: 7 * time.Millisecond},
-		{command: "tap 100 220"}, {delay: 3 * time.Millisecond}, {command: "swipe 102 204 106 208 300"},
+		{action: "tap", values: []int{100, 220}}, {delay: 3 * time.Millisecond}, {action: "swipe", values: []int{102, 204, 106, 208, 300}},
 	}
 	if err != nil || !reflect.DeepEqual(plan, want) {
 		t.Fatalf("mapped script %v, want %v, err %v", plan, want, err)

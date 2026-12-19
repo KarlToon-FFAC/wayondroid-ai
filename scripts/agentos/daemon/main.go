@@ -41,6 +41,9 @@ func run(ctx context.Context) error {
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		return fmt.Errorf("acquire daemon lock: %w", err)
 	}
+	if err := refreshGuestInstructions(filepath.Join(guestRoot,"codex-home")); err != nil {
+		fmt.Fprintln(os.Stderr,"agentosd: cannot refresh managed system input instructions")
+	}
 
 	var active *codexJob
 	var accountCheck *codexJob

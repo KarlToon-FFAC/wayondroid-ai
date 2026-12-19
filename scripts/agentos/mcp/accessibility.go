@@ -63,7 +63,7 @@ func (g guest) accessibilityRequest(ctx context.Context, command string) (string
 	ticker := time.NewTicker(a11yPoll)
 	defer ticker.Stop()
 	for {
-		body, matched, err := readAccessibilityResponse(filepath.Join(g.a11yDirectory, "a11y.response"), id)
+		body, matched, err := readConsoleResponse(filepath.Join(g.a11yDirectory, "a11y.response"), id, "accessibility service")
 		if err != nil || matched {
 			return body, err
 		}
@@ -102,18 +102,18 @@ func writeConsoleRequest(path, data string) error {
 	return os.Rename(file.Name(), path)
 }
 
-func readAccessibilityResponse(path, id string) (string, bool, error) {
+func readConsoleResponse(path, id, source string) (string, bool, error) {
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", false, nil
 	}
 	if err != nil {
-		return "", false, fmt.Errorf("open accessibility response: %w", err)
+		return "", false, fmt.Errorf("open %s response: %w", source, err)
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() {
-		return "", false, fmt.Errorf("accessibility response must be a regular file")
+		return "", false, fmt.Errorf("%s response must be a regular file", source)
 	}
 	reader := bufio.NewReaderSize(file, 512)
 	header, err := reader.ReadSlice('\n')
@@ -133,14 +133,14 @@ func readAccessibilityResponse(path, id string) (string, bool, error) {
 		return "", true, err
 	}
 	if len(data) > maxXML || !utf8.Valid(data) {
-		return "", true, fmt.Errorf("invalid accessibility response size or encoding")
+		return "", true, fmt.Errorf("invalid %s response size or encoding", source)
 	}
 	switch status {
 	case "OK\n":
 		return string(data), true, nil
 	case "ERROR\n":
-		return "", true, fmt.Errorf("accessibility service: %s", strings.TrimSpace(string(data)))
+		return "", true, fmt.Errorf("%s: %s", source, strings.TrimSpace(string(data)))
 	default:
-		return "", true, fmt.Errorf("invalid accessibility response status")
+		return "", true, fmt.Errorf("invalid %s response status", source)
 	}
 }

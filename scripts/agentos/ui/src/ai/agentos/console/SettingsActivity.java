@@ -311,8 +311,8 @@ public final class SettingsActivity extends Activity {
         addActionRow(
                 uiCard,
                 local("无障碍服务", "Accessibility service"),
-                local("悬浮球、跨应用语音与自动操作需要开启 AgentOS 无障碍服务。",
-                        "Required for the floating ball, cross-app voice, and automation."),
+                local("用于读屏、悬浮球、语音字幕和审批提示。手势与文字由内嵌 Android 系统分发。",
+                        "Provides screen reading, overlays, captions and approvals. Guest Android handles gestures and text."),
                 a11yEnabled ? local("已开启", "Enabled") : local("未开启", "Disabled"),
                 a11yEnabled ? OK_BG : WARN_BG,
                 a11yEnabled ? OK_INK : WARN_INK,
