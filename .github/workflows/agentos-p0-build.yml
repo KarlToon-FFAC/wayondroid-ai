@@ -88,11 +88,11 @@ jobs:
 
       - name: Build installable voice APK (com.hexadecinull.vineos.voice)
         env:
-          WAYONDROID_VOICE_KEYSTORE_PATH: ${{ runner.temp }}/voice.p12
           WAYONDROID_VOICE_KEYSTORE_PASSWORD: ${{ secrets.VOICE_KEYSTORE_PASSWORD }}
           WAYONDROID_VOICE_KEY_ALIAS: ${{ secrets.VOICE_KEY_ALIAS }}
         shell: bash
         run: |
+          export WAYONDROID_VOICE_KEYSTORE_PATH="$RUNNER_TEMP/voice.p12"
           ./gradlew --no-daemon --stacktrace :app:assembleVoice \
             -PwayondroidVersionCode="$VERSION_CODE" \
             -PwayondroidVersionName="$VERSION_NAME" \
@@ -255,22 +255,13 @@ jobs:
           agentos_vosk_bundled="$(read_info agentos_vosk_bundled)"
           tag="${release_tag:-p0-${GITHUB_SHA:0:12}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}}"
           {
-            printf 'Installable APKs for unrooted Android host P0A (includes Voice-signed in-place upgrade APK and fixed-testkey debug APK).
-
-'
-            printf -- '- **Voice Host APK (recommended for in-place upgrade)**: `wayondroid-ai-p0-voice.apk` (`com.hexadecinull.vineos.voice`, `Wayondroid Voice`, version `%s`, cert SHA-256 `%s`)
-' "$voice_version_name" "$voice_signing_cert_sha256"
-            printf -- '- **Debug Host APK**: `wayondroid-ai-p0-debug.apk` (`com.hexadecinull.vineos.debug`, version `%s`, cert SHA-256 `%s`)
-' "$version_name" "$signing_cert_sha256"
-            printf -- '- **VersionCode**: `%s`
-' "$version_code"
-            printf -- '- **Commit**: `%s`
-' "$short_commit"
-            printf -- '- **Guest AgentOS APK**: `AgentOS.apk` (`ai.agentos.console`, versionCode `%s`, offline Vosk bundled: `%s`)
-
-' "$agentos_version_code" "$agentos_vosk_bundled"
-            printf 'Software-rendering baseline; GPU libraries and Guest ROM are not included.
-'
+            printf 'Installable APKs for unrooted Android host P0A (includes Voice-signed in-place upgrade APK and fixed-testkey debug APK).\n\n'
+            printf -- '- **Voice Host APK (recommended for in-place upgrade)**: `wayondroid-ai-p0-voice.apk` (`com.hexadecinull.vineos.voice`, `Wayondroid Voice`, version `%s`, cert SHA-256 `%s`)\n' "$voice_version_name" "$voice_signing_cert_sha256"
+            printf -- '- **Debug Host APK**: `wayondroid-ai-p0-debug.apk` (`com.hexadecinull.vineos.debug`, version `%s`, cert SHA-256 `%s`)\n' "$version_name" "$signing_cert_sha256"
+            printf -- '- **VersionCode**: `%s`\n' "$version_code"
+            printf -- '- **Commit**: `%s`\n' "$short_commit"
+            printf -- '- **Guest AgentOS APK**: `AgentOS.apk` (`ai.agentos.console`, versionCode `%s`, offline Vosk bundled: `%s`)\n\n' "$agentos_version_code" "$agentos_vosk_bundled"
+            printf 'Software-rendering baseline; GPU libraries and Guest ROM are not included.\n'
           } > dist/RELEASE_NOTES.md
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "AgentOS P0 ${version_name%-debug}" --prerelease \
