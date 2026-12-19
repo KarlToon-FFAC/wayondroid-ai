@@ -15,6 +15,7 @@ function Invoke-VoiceBuild([string]$Exe,[string[]]$Arguments) {
     if ($LASTEXITCODE -ne 0) {throw "Failed to run $Exe"}
 }
 Invoke-VoiceBuild java @('-jar',$apktool,'d','--no-src',$base,'-o',"$dir/source")
+Invoke-VoiceBuild python @('-B',"$PSScriptRoot/running_card.py",$apktool,"$dir/source")
 $file="$dir/source/AndroidManifest.xml"
 $text=(Get-Content $file -Raw).Replace('com.hexadecinull.vineos.debug','com.hexadecinull.vineos.voice').Replace('android:label="@string/app_name"','android:label="Wayondroid Voice"')
 $text=$text.Replace('    <application',@"

@@ -22,6 +22,7 @@ fun HomeScreen(
     instances: List<VMInstance>,
     onLaunchInstance: (VMInstance) -> Unit,
     onStopInstance: (VMInstance) -> Unit,
+    onCardClick: (VMInstance) -> Unit,
     onInstanceDetail: (VMInstance) -> Unit,
     onDeleteInstance: (VMInstance) -> Unit,
     onCreateInstance: () -> Unit,
@@ -72,7 +73,8 @@ fun HomeScreen(
                             instance = instance,
                             onLaunchClick = onLaunchInstance,
                             onStopClick = onStopInstance,
-                            onCardClick = onInstanceDetail,
+                            onCardClick = onCardClick,
+                            onDetailsClick = onInstanceDetail,
                             onDeleteClick = onDeleteInstance,
                         )
                     }

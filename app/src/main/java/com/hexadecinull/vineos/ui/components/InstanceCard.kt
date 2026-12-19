@@ -32,6 +32,7 @@ fun InstanceCard(
     onLaunchClick: (VMInstance) -> Unit,
     onStopClick: (VMInstance) -> Unit,
     onCardClick: (VMInstance) -> Unit,
+    onDetailsClick: (VMInstance) -> Unit,
     onDeleteClick: (VMInstance) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -163,7 +164,7 @@ fun InstanceCard(
                             text = { Text("View Details") },
                             onClick = {
                                 showMenu = false
-                                onCardClick(instance)
+                                onDetailsClick(instance)
                             },
                         )
                         DropdownMenuItem(

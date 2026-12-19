@@ -40,6 +40,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.hexadecinull.vineos.domain.shortcuts.ShortcutLauncher
 import com.hexadecinull.vineos.domain.shortcuts.ShortcutTarget
+import com.hexadecinull.vineos.data.models.VMStatus
 import com.hexadecinull.vineos.ui.GuestKeys
 import com.hexadecinull.vineos.ui.navigation.Screen
 import com.hexadecinull.vineos.ui.navigation.bottomNavItems
@@ -165,6 +166,13 @@ fun WayondroidApp(settings: AppSettings, onSettingsChange: (AppSettings) -> Unit
                         navController.navigate(Screen.VMDisplay.createRoute(instance.id))
                     },
                     onStopInstance = vm::stopInstance,
+                    onCardClick = { instance ->
+                        if (instance.status == VMStatus.RUNNING) {
+                            navController.navigate(Screen.VMDisplay.createRoute(instance.id))
+                        } else {
+                            navController.navigate(Screen.InstanceDetail.createRoute(instance.id))
+                        }
+                    },
                     onInstanceDetail = { navController.navigate(Screen.InstanceDetail.createRoute(it.id)) },
                     onDeleteInstance = vm::deleteInstance,
                     onCreateInstance = { navController.navigate(Screen.ROMs.route) },
