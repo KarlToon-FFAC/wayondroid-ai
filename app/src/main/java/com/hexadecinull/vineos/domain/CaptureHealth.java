@@ -8,7 +8,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 
-/** Native input health, independent from output routing and recognition. */
+/** Native PCM health. Input and output have separate status files and device IDs. */
 final class CaptureHealth {
     static final CaptureHealth UNKNOWN = new CaptureHealth("unknown", 0, 0);
     final String state;
@@ -37,7 +37,14 @@ final class CaptureHealth {
     }
 
     static CaptureHealth read(File dir, long now) {
-        Path path = new File(dir, "host-capture.status").toPath();
+        return readFile(new File(dir, "host-capture.status").toPath(), now);
+    }
+
+    static CaptureHealth playback(File dir, long now) {
+        return readFile(new File(dir, "host-playback.status").toPath(), now);
+    }
+
+    private static CaptureHealth readFile(Path path, long now) {
         try {
             if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)
                     || Math.abs(now - Files.getLastModifiedTime(path, LinkOption.NOFOLLOW_LINKS).toMillis()) > 3000) return UNKNOWN;

@@ -1,4 +1,4 @@
-#include "../../audio/pulse/capture_control.h"
+#include "../../audio/pulse/audio_control.h"
 #include "../../audio/pulse/record_format.h"
 
 #include <cassert>
@@ -63,8 +63,8 @@ int main() {
     assert(unlink(kCaptureRouteFile) == 0);
 
     {
-        CaptureActivity activity;
-        CaptureHealth first, second;
+        AudioActivity activity(kCaptureStatusFile, kCaptureActiveFile);
+        AudioHealth first, second;
         assert(access(kCaptureActiveFile, F_OK) != 0);
         activity.add(first);
         assert(access(kCaptureActiveFile, F_OK) == 0);
@@ -72,8 +72,8 @@ int main() {
         activity.add(second);
         activity.remove(first);
         second.device = 42;
-        second.state = CaptureState::live;
-        second.frames(437, capture_time_ms());
+        second.state = AudioState::live;
+        second.frames(437, audio_time_ms());
 
         const timespec old[] = {{1, 0}, {1, 0}};
         assert(utimensat(AT_FDCWD, kCaptureActiveFile, old, 0) == 0);
@@ -98,17 +98,17 @@ int main() {
         assert(unlink(kCaptureActiveFile) == 0);
     }
 
-    CaptureHealth health;
-    health.state = CaptureState::live;
-    assert(health.snapshot(1000).state == CaptureState::opening);
+    AudioHealth health;
+    health.state = AudioState::live;
+    assert(health.snapshot(1000).state == AudioState::opening);
     health.frames(250, 1000);
     health.frames(50, 1100);
     assert(health.snapshot(1100).peak == 250);
     health.frames(0, 1200);
-    assert(health.snapshot(1200).state == CaptureState::zero);
-    assert(health.snapshot(2200).state == CaptureState::stalled);
-    health.state = CaptureState::error;
-    assert(health.snapshot(2300).state == CaptureState::error);
+    assert(health.snapshot(1200).state == AudioState::zero);
+    assert(health.snapshot(2200).state == AudioState::stalled);
+    health.state = AudioState::error;
+    assert(health.snapshot(2300).state == AudioState::error);
 
     const int16_t samples[] = {100, -150, INT16_MIN};
     assert(pcm16_peak(samples, 3) == 32767);

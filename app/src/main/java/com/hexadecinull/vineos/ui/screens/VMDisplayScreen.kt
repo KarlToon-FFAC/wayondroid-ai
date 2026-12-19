@@ -566,7 +566,7 @@ private fun GuestControls(
         ControlButton(onHome) { Icon(Icons.Filled.Home, contentDescription = "Home") }
         ControlButton(onRecents) { Icon(Icons.Filled.Square, contentDescription = "Recents") }
         if (onMic != null) {
-            ControlButton(onMic) { Icon(Icons.Filled.Mic, contentDescription = "麦克风与输入电平") }
+            ControlButton(onMic) { Icon(Icons.Filled.Mic, contentDescription = "麦克风与播放") }
         }
         if (onClipboard != null) {
             ControlButton(onClipboard) { Icon(Icons.Filled.ContentPaste, contentDescription = "剪贴板中转站") }

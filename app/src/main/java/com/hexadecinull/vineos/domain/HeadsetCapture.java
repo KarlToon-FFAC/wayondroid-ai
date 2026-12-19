@@ -25,7 +25,7 @@ import java.util.Map;
 /**
  * vine_pulse is a separate native process. Its input heartbeat is outside
  * the guest mounts. All route decisions and file operations run off the UI
- * thread, and no polling is needed while all guest microphones are idle.
+ * thread. Output diagnostics never start or switch the microphone.
  */
 @SuppressWarnings("deprecation")
 final class HeadsetCapture {
@@ -65,20 +65,65 @@ final class HeadsetCapture {
                             if (MARKER.equals(path) || "host-capture.status".equals(path)) {
                                 handler.removeCallbacks(refresh);
                                 handler.postDelayed(refresh, 25);
+                            } else if ("host-playback.status".equals(path)) {
+                                handler.post(() -> {
+                                    if (watched.get(dir) == this) readPlayback(dir);
+                                });
                             }
                         }
                     };
                     watched.put(dir, observer);
                     observer.startWatching();
+                    readPlayback(dir);
                 } else {
                     publish(dir, -1);
                     GuestMicMonitor.clear(instance.getName());
+                    GuestMicMonitor.clearPlayback(instance.getName());
                 }
                 update();
             } catch (IOException | RuntimeException failure) {
                 Log.w(TAG, "Cannot observe guest microphone");
             }
         });
+    }
+
+    private void readPlayback(File dir) {
+        String id = dir.getParentFile().getName();
+        CaptureHealth status = CaptureHealth.playback(dir, System.currentTimeMillis());
+        if (status == CaptureHealth.UNKNOWN) {
+            GuestMicMonitor.clearPlayback(id);
+            return;
+        }
+        String label = "输出设备待确认";
+        if (status.device > 0 && audio != null) {
+            try {
+                for (AudioDeviceInfo sink : audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+                    if (sink.getId() != status.device) continue;
+                    switch (sink.getType()) {
+                        case AudioDeviceInfo.TYPE_BLUETOOTH_SCO: label = "蓝牙耳机 · 通话"; break;
+                        case AudioDeviceInfo.TYPE_BLE_HEADSET: label = "蓝牙耳机 · LE"; break;
+                        case AudioDeviceInfo.TYPE_BLUETOOTH_A2DP: label = "蓝牙 · 媒体"; break;
+                        case AudioDeviceInfo.TYPE_BUILTIN_SPEAKER: label = "手机扬声器"; break;
+                        case AudioDeviceInfo.TYPE_BUILTIN_EARPIECE: label = "手机听筒"; break;
+                        case AudioDeviceInfo.TYPE_WIRED_HEADSET:
+                        case AudioDeviceInfo.TYPE_WIRED_HEADPHONES: label = "有线耳机"; break;
+                        default: label = "其他音频输出";
+                    }
+                    break;
+                }
+            } catch (RuntimeException ignored) {
+                // Missing diagnostic data must never tear down an active call.
+            }
+        }
+        String message;
+        switch (status.state) {
+            case "live": message = "有播放信号"; break;
+            case "zero": message = "当前没有播放信号"; break;
+            case "stalled": message = "播放流没有响应，正在恢复"; break;
+            case "error": message = "无法打开播放设备，正在重试"; break;
+            default: message = "正在连接播放设备";
+        }
+        GuestMicMonitor.updatePlayback(id, label, message, status.peak);
     }
 
     private void update() {
@@ -278,23 +323,31 @@ final class HeadsetCapture {
         selected = -1;
     }
 
-    private static void publish(File dir, int source) {
-        File route = new File(dir, "host-capture.route");
+    private void publish(File dir, int source) {
+        // select() returns -1 until Android confirms the communication sink.
+        // Zero is a valid *input* choice when Android pairs it automatically.
+        // Always use the sink's own port ID for playback in both cases.
+        writeRoute(dir, "host-playback.route", source >= 0 && selected > 0 ? selected : -1);
+        writeRoute(dir, "host-capture.route", source);
+    }
+
+    private static void writeRoute(File dir, String name, int port) {
+        File route = new File(dir, name);
         File tmp = null;
         try {
-            if (source < 0) {
+            if (port < 0) {
                 Files.deleteIfExists(route.toPath());
                 return;
             }
-            byte[] bytes = Integer.toString(source).getBytes(StandardCharsets.US_ASCII);
+            byte[] bytes = Integer.toString(port).getBytes(StandardCharsets.US_ASCII);
             if (Files.isRegularFile(route.toPath(), LinkOption.NOFOLLOW_LINKS)
                     && route.length() == bytes.length && Arrays.equals(bytes, Files.readAllBytes(route.toPath()))) return;
             tmp = File.createTempFile(".mic-route-", ".tmp", dir);
             Files.write(tmp.toPath(), bytes);
             Files.move(tmp.toPath(), route.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            Log.i(TAG, source > 0 ? "Requested headset input port" : "Using Android paired headset input");
+            Log.i(TAG, "Updated " + name);
         } catch (IOException | SecurityException failure) {
-            Log.w(TAG, "Unable to update input route");
+            Log.w(TAG, "Unable to update " + name);
         } finally {
             if (tmp != null) tmp.delete();
         }
