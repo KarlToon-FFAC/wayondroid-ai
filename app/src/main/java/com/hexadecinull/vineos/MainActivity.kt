@@ -250,12 +250,20 @@ fun WayondroidApp(settings: AppSettings, onSettingsChange: (AppSettings) -> Unit
                         vm.launchInstance(instance)
                         navController.navigate(Screen.VMDisplay.createRoute(instance.id))
                     },
+                    onPauseInstance = vm::pauseInstance,
+                    onResumeInstance = { instance ->
+                        vm.resumeInstance(instance)
+                        navController.navigate(Screen.VMDisplay.createRoute(instance.id))
+                    },
                     onStopInstance = vm::stopInstance,
                     onCardClick = { instance ->
-                        if (instance.status == VMStatus.RUNNING) {
-                            navController.navigate(Screen.VMDisplay.createRoute(instance.id))
-                        } else {
-                            navController.navigate(Screen.InstanceDetail.createRoute(instance.id))
+                        when (instance.status) {
+                            VMStatus.RUNNING -> navController.navigate(Screen.VMDisplay.createRoute(instance.id))
+                            VMStatus.PAUSED -> {
+                                vm.resumeInstance(instance)
+                                navController.navigate(Screen.VMDisplay.createRoute(instance.id))
+                            }
+                            else -> navController.navigate(Screen.InstanceDetail.createRoute(instance.id))
                         }
                     },
                     onInstanceDetail = { navController.navigate(Screen.InstanceDetail.createRoute(it.id)) },

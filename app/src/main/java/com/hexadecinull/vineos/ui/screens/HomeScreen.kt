@@ -26,6 +26,8 @@ import com.hexadecinull.vineos.ui.viewmodel.ApkInstallDialogState
 fun HomeScreen(
     instances: List<VMInstance>,
     onLaunchInstance: (VMInstance) -> Unit,
+    onPauseInstance: (VMInstance) -> Unit = {},
+    onResumeInstance: (VMInstance) -> Unit = onLaunchInstance,
     onStopInstance: (VMInstance) -> Unit,
     onCardClick: (VMInstance) -> Unit,
     onInstanceDetail: (VMInstance) -> Unit,
@@ -98,6 +100,8 @@ fun HomeScreen(
                         InstanceCard(
                             instance = instance,
                             onLaunchClick = onLaunchInstance,
+                            onPauseClick = onPauseInstance,
+                            onResumeClick = onResumeInstance,
                             onStopClick = onStopInstance,
                             onCardClick = onCardClick,
                             onDetailsClick = onInstanceDetail,

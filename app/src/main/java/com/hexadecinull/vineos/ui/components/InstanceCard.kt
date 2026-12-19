@@ -9,6 +9,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.Android
@@ -32,6 +33,8 @@ import com.hexadecinull.vineos.ui.theme.*
 fun InstanceCard(
     instance: VMInstance,
     onLaunchClick: (VMInstance) -> Unit,
+    onPauseClick: (VMInstance) -> Unit = {},
+    onResumeClick: (VMInstance) -> Unit = onLaunchClick,
     onStopClick: (VMInstance) -> Unit,
     onCardClick: (VMInstance) -> Unit,
     onDetailsClick: (VMInstance) -> Unit,
@@ -142,20 +145,50 @@ fun InstanceCard(
                                 )
                             }
                         }
-                        VMStatus.RUNNING, VMStatus.BOOTING -> {
-                            FilledIconButton(
-                                onClick = { onStopClick(instance) },
-                                modifier = Modifier.size(40.dp),
-                                colors = IconButtonDefaults.filledIconButtonColors(
-                                    containerColor = MaterialTheme.colorScheme.errorContainer,
-                                ),
-                            ) {
-                                Icon(
-                                    Icons.Filled.Stop,
-                                    contentDescription = "Stop ${instance.name}",
-                                    tint = MaterialTheme.colorScheme.onErrorContainer,
-                                    modifier = Modifier.size(20.dp),
-                                )
+                        VMStatus.RUNNING, VMStatus.BOOTING, VMStatus.PAUSED -> {
+                            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                if (instance.status == VMStatus.RUNNING) {
+                                    IconButton(
+                                        onClick = { onPauseClick(instance) },
+                                        modifier = Modifier.size(36.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Pause,
+                                            contentDescription = "Sleep ${instance.name}",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                } else if (instance.status == VMStatus.PAUSED) {
+                                    FilledIconButton(
+                                        onClick = { onResumeClick(instance) },
+                                        modifier = Modifier.size(36.dp),
+                                        colors = IconButtonDefaults.filledIconButtonColors(
+                                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        ),
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.PlayArrow,
+                                            contentDescription = "Resume ${instance.name}",
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                }
+                                FilledIconButton(
+                                    onClick = { onStopClick(instance) },
+                                    modifier = Modifier.size(36.dp),
+                                    colors = IconButtonDefaults.filledIconButtonColors(
+                                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                                    ),
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Stop,
+                                        contentDescription = "Stop ${instance.name}",
+                                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
                             }
                         }
                         else -> Spacer(Modifier.size(40.dp))

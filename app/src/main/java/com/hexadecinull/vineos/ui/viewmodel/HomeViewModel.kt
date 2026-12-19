@@ -100,6 +100,14 @@ class HomeViewModel @Inject constructor(
         }
     }
 
+    fun pauseInstance(instance: VMInstance) {
+        vmManager.pauseInstance(instance.id)
+    }
+
+    fun resumeInstance(instance: VMInstance) {
+        vmManager.resumeInstance(instance.id)
+    }
+
     fun stopInstance(instance: VMInstance) {
         viewModelScope.launch {
             vmManager.stopInstance(instance)

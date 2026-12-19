@@ -156,7 +156,9 @@ fn main() {
     let mut kumquat = match KumquatBuilder::new()
         .set_capset_names("gfxstream-vulkan".into())
         // Needs /dev/udmabuf, which apps may not open; FATAL when it fails
-        .set_renderer_features("VulkanAllocateHostVisibleAsUdmabuf:disabled".into())
+        // Signal submissions with exportable binary semaphores crash the
+        // Adreno 750 Android driver. Keep synchronization inside gfxstream.
+        .set_renderer_features("VulkanAllocateHostVisibleAsUdmabuf:disabled,VulkanExternalSync:disabled".into())
         .set_gpu_socket(Some(socket.clone()))
         .set_gralloc_socket(Some(args[2].clone()))
         .build()

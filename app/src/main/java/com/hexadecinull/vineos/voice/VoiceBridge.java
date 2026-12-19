@@ -11,6 +11,7 @@ import android.util.Log;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 
 /** Bridges only physical switch transitions into the one active embedded system. */
 public final class VoiceBridge extends ContentProvider implements Application.ActivityLifecycleCallbacks {
@@ -51,9 +52,18 @@ public final class VoiceBridge extends ContentProvider implements Application.Ac
     static boolean active(Context ctx) {
         File dir = instanceFiles(ctx);
         if (dir == null) return false;
-        File state = new File(dir, "voice.active");
-        long age = System.currentTimeMillis() - state.lastModified();
-        return state.isFile() && age >= 0 && age < 5500;
+        long now = System.currentTimeMillis();
+        return freshMarker(new File(dir, "voice.active"), now)
+                || freshMarker(new File(dir, "wake.active"), now);
+    }
+    static boolean freshMarker(File marker, long now) {
+        try {
+            if (!Files.isRegularFile(marker.toPath(), LinkOption.NOFOLLOW_LINKS)) return false;
+            long age = now - Files.getLastModifiedTime(marker.toPath(), LinkOption.NOFOLLOW_LINKS).toMillis();
+            return age >= 0 && age < 5500;
+        } catch (IOException unavailable) {
+            return false;
+        }
     }
     private void forward(boolean open) {
         if (open && (!foreground || app.getSystemService(KeyguardManager.class).isKeyguardLocked()

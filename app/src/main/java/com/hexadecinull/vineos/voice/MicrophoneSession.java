@@ -7,6 +7,7 @@ import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
 import android.os.IBinder;
+import android.os.SystemClock;
 
 /** Keeps Android's microphone entitlement only for an explicitly armed session.
  * The existing AAudio implementation opens input on guest capture demand. */
@@ -14,12 +15,20 @@ public final class MicrophoneSession extends Service {
     private static final String CHANNEL = "guest_voice";
     private static final int ID = 7423;
     private static final String END = "com.hexadecinull.vineos.voice.END";
+    private static final long HANDOFF_GRACE_MS = 3500;
     private static volatile boolean running;
+    private long lastActiveAt;
     private final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable watch = new Runnable() {
         public void run() {
-            if (!VoiceBridge.active(MicrophoneSession.this)) stopSelf();
-            else handler.postDelayed(this, 1000);
+            long now = SystemClock.elapsedRealtime();
+            if (VoiceBridge.active(MicrophoneSession.this)) {
+                lastActiveAt = now;
+            } else if (now - lastActiveAt >= HANDOFF_GRACE_MS) {
+                stopSelf();
+                return;
+            }
+            handler.postDelayed(this, 1000);
         }
     };
 
@@ -46,8 +55,8 @@ public final class MicrophoneSession extends Service {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Notification notification = new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-                .setContentTitle("Wayondroid · 后台语音会话")
-                .setContentText("语音会话正在后台运行，点此关闭后台通道")
+                .setContentTitle("Wayondroid · 后台麦克风")
+                .setContentText("内嵌系统可在后台收音，点此关闭后台通道")
                 .setContentIntent(stop).setOngoing(true)
                 .addAction(new Notification.Action.Builder(null, "关闭通道", stop).build()).build();
         try {
@@ -57,6 +66,7 @@ public final class MicrophoneSession extends Service {
                 startForeground(ID, notification);
             }
             running = true;
+            lastActiveAt = SystemClock.elapsedRealtime();
             handler.removeCallbacks(watch);
             handler.post(watch);
         } catch (SecurityException | IllegalStateException ex) {

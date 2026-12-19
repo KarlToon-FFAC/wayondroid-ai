@@ -145,6 +145,8 @@ class VineVMManager @Inject constructor(
         val (screenW, screenH) = deviceScreenSize()
         val quality = instance.resolution?.let(GuestResolution::fromName) ?: prefs.guestResolution.first()
         val plan = DisplayPlanner.plan(screenW, screenH, prefs.screenFit.first(), quality)
+        val gpuAvailable = listOf("libvine_kumquat.so", "libgfxstream_backend.so", "libvine_vk_gfxstream.so", "libc++_shared.so")
+            .all { File(context.applicationInfo.nativeLibraryDir, it).isFile }
         val reply = engine.request(
             "start",
             instance.id,
@@ -157,7 +159,7 @@ class VineVMManager @Inject constructor(
             "dpi=${plan.dpi}",
             "refresh=${instance.refreshHz}",
             "network=${if (prefs.guestNetwork.first()) "nat" else "none"}",
-            "graphics=${if (prefs.gpuAcceleration.first()) "gfxstream" else "cpu"}",
+            "graphics=${if (gpuAvailable && prefs.gpuAcceleration.first()) "gfxstream" else "cpu"}",
             "qemu32=${if (needs32) 1 else 0}",
             timeoutMs = 120_000,
         )
@@ -193,7 +195,10 @@ class VineVMManager @Inject constructor(
     fun pauseInstance(instanceId: String) {
         scope.launch {
             val r = helperFor(instanceId).request("pause", instanceId)
-            if (r.ok) setStatus(instanceId, VMStatus.PAUSED)
+            if (r.ok) {
+                com.hexadecinull.vineos.voice.MicrophoneSession.end(context)
+                setStatus(instanceId, VMStatus.PAUSED)
+            }
         }
     }
 

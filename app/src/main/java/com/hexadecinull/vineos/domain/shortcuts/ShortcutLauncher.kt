@@ -1,5 +1,6 @@
 package com.hexadecinull.vineos.domain.shortcuts
 
+import com.hexadecinull.vineos.data.models.VMStatus
 import com.hexadecinull.vineos.data.repository.InstanceRepository
 import com.hexadecinull.vineos.domain.VineVMManager
 import com.hexadecinull.vineos.ui.navigation.Screen
@@ -20,10 +21,19 @@ class ShortcutLauncher @Inject constructor(
             store.disable(target, "This instance was deleted")
             return null
         }
+        // The manager's live state is authoritative: repository rows may still contain a
+        // PAUSED value while startup is resetting stale states after the helper died.
+        val paused = vmManager.statusFlow(instance.id).value == VMStatus.PAUSED
         vmManager.launchAppWhenReady(instance.id, target.packageName)
-        if (!vmManager.isActive(instance.id)) {
-            instanceRepo.touchLastUsed(instance.id)
-            vmManager.startInstance(instance)
+        when {
+            paused -> {
+                instanceRepo.touchLastUsed(instance.id)
+                vmManager.resumeInstance(instance.id)
+            }
+            !vmManager.isActive(instance.id) -> {
+                instanceRepo.touchLastUsed(instance.id)
+                vmManager.startInstance(instance)
+            }
         }
         return Screen.VMDisplay.createRoute(instance.id)
     }

@@ -12,6 +12,7 @@ import com.hexadecinull.vineos.ui.viewmodel.HomeViewModel
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -91,6 +92,18 @@ class HomeViewModelTest {
         viewModel.stopInstance(instance)
         coVerify { vmManager.stopInstance(instance) }
         coVerify { instanceRepo.updateStatus("stop-id", VMStatus.STOPPED) }
+    }
+
+    @Test
+    fun `pauseInstance delegates to vmManager`() {
+        viewModel.pauseInstance(buildInstance("pause-id", status = VMStatus.RUNNING))
+        verify { vmManager.pauseInstance("pause-id") }
+    }
+
+    @Test
+    fun `resumeInstance delegates to vmManager`() {
+        viewModel.resumeInstance(buildInstance("resume-id", status = VMStatus.PAUSED))
+        verify { vmManager.resumeInstance("resume-id") }
     }
 
     @Test
