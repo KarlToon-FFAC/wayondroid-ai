@@ -2,7 +2,7 @@
 """AgentOS.apk (guest console) launcher icon generator.
 
 Design: a layered geometric container / portal cradling a luminous AI voice
-orb with resonance arcs and AI sparkles, on a deep teal gradient with an
+orb with resonance arcs and AI sparkles, on an obsidian-black gradient with an
 ambient glow and lime-emerald accents.
 
 The icon is defined once, in a 108x108 coordinate space, and emitted as the
@@ -25,12 +25,13 @@ AGENT_RES = os.path.join(REPO, "scripts", "agentos", "ui", "res")
 
 # ------------------------------------------------------------------ palettes
 AGENT = dict(
-    bg_top="#FF124A42", bg_mid="#FF0B2B2B", bg_bottom="#FF051415",
-    glow="#FF1FD1B0", glow2="#FF2EA8FF",
-    frame_a="#FFB6FF7A", frame_b="#FF2FE0C0", frame_c="#FF1FA6E0",
-    back_a="#FF2BC7A8", back_b="#FF1E8FB8",
-    orb_a="#FFF4FFE6", orb_b="#FFA8FFC8", orb_c="#FF22C9A6", orb_d="#FF0C5F6E",
-    glass="#FF06201F", spark="#FFFFFFFF", wave_end="#FF8FF0E0",
+    # Black-and-white glass palette: obsidian base, silver/white layered strokes, luminous white orb.
+    bg_top="#FF2B2B30", bg_mid="#FF151517", bg_bottom="#FF070708",
+    glow="#FFFFFFFF", glow2="#FFC9CDD4",
+    frame_a="#FFFFFFFF", frame_b="#FFE3E5EA", frame_c="#FFAEB3BC",
+    back_a="#FFE1E4E9", back_b="#FF9DA2AB",
+    orb_a="#FFFFFFFF", orb_b="#FFF3F4F6", orb_c="#FFC3C7CE", orb_d="#FF6B7079",
+    glass="#FF0B0B0D", spark="#FFFFFFFF", wave_end="#FFD5D8DE",
 )
 
 def A(h):
@@ -168,7 +169,10 @@ def agent_icon_nodes(P):
     """AgentOS: same artwork, sibling palette, self-contained rounded square (legacy vector icon)."""
     tile = rr(2, 2, 106, 106, 24)
     bg = [("clip", tile, background_nodes(P))]
-    return bg + foreground_nodes(P, mono=False)
+    # crisp glass rim so the obsidian tile stays defined on dark wallpapers
+    rim_box = rr(2.9, 2.9, 105.1, 105.1, 23.1)
+    rim = [("stroke", rim_box, lin(2, 2, 106, 106, [(0, "#B3FFFFFF"), (0.45, "#4DFFFFFF"), (1, "#26FFFFFF")]), 1.8, {})]
+    return bg + rim + foreground_nodes(P, mono=False)
 
 # ------------------------------------------------------------------ Android XML emitter
 _gid = [0]
@@ -405,8 +409,22 @@ def old_agent_icon(size, old_icon=None):
 def new_agent_icon(size):
     return render(agent_icon_nodes(AGENT), size)
 
+TEAL_AGENT = dict(
+    bg_top="#FF124A42", bg_mid="#FF0B2B2B", bg_bottom="#FF051415",
+    glow="#FF1FD1B0", glow2="#FF2EA8FF",
+    frame_a="#FFB6FF7A", frame_b="#FF2FE0C0", frame_c="#FF1FA6E0",
+    back_a="#FF2BC7A8", back_b="#FF1E8FB8",
+    orb_a="#FFF4FFE6", orb_b="#FFA8FFC8", orb_c="#FF22C9A6", orb_d="#FF0C5F6E",
+    glass="#FF06201F", spark="#FFFFFFFF", wave_end="#FF8FF0E0",
+)
+
+def teal_agent_icon(size):
+    """previous AgentOS redesign (teal / emerald), before the black-and-white revision"""
+    tile = rr(2, 2, 106, 106, 24)
+    return render([("clip", tile, background_nodes(TEAL_AGENT))] + foreground_nodes(TEAL_AGENT, mono=False), size)
+
 def build_preview(out, old_icon=None):
-    W, H = 2200, 2060
+    W, H = 2200, 2080
     sheet = vgrad(W, H, (245, 247, 251), (227, 232, 241))
     d = ImageDraw.Draw(sheet)
     ink = (24, 32, 52, 255); sub = (84, 96, 120, 255)
@@ -416,69 +434,68 @@ def build_preview(out, old_icon=None):
     def heading(x, y, text):
         label(d, (x, y), text, 34, ink, True, "lm")
 
-    label(d, (M, 80), "AgentOS  ·  Launcher Icon Redesign", 58, ink, True, "lm")
-    label(d, (M, 140), "Guest AgentOS.apk (ai.agentos.console)    ·    Layered container / portal + luminous AI voice orb    ·    deep teal with lime-emerald accents", 28, sub, False, "lm")
+    def arrow(ax, yy):
+        d.line([(ax, yy), (ax + 40, yy)], fill=(120, 132, 156, 255), width=5)
+        d.polygon([(ax + 38, yy - 13), (ax + 60, yy), (ax + 38, yy + 13)], fill=(120, 132, 156, 255))
+
+    label(d, (M, 80), "AgentOS  ·  Launcher Icon  ·  Black & White Glass", 58, ink, True, "lm")
+    label(d, (M, 140), "Guest AgentOS.apk (ai.agentos.console)   ·   Layered container / portal + luminous AI voice orb   ·   Obsidian-black glass, pure white and silver", 28, sub, False, "lm")
     d.line([(M, 186), (W - M, 186)], fill=line_col, width=2)
 
-    # ---------- Band 1: hero + before/after + large detail ----------
+    # ---------- Band 1: hero + history ----------
     S = 420
     hx, hy = M + 20, 250
     shadow_paste(sheet, new_agent_icon(S * 2).resize((S, S), Image.LANCZOS), (hx, hy), blur=26, alpha=120, dy=18)
-    label(d, (hx + S//2, hy + S + 54), "AgentOS  ·  new icon", 32, ink, True)
+    label(d, (hx + S//2, hy + S + 54), "New  ·  black & white", 32, ink, True)
 
     bx = 700
-    heading(bx, hy + 10, "Before  →  After")
-    bs = 260
+    heading(bx, hy + 10, "Previous versions  →  New")
+    bs = 250
     by = hy + 80
-    shadow_paste(sheet, old_agent_icon(bs * 2, old_icon).resize((bs, bs), Image.LANCZOS), (bx, by), blur=12, alpha=80)
-    shadow_paste(sheet, new_agent_icon(bs * 2).resize((bs, bs), Image.LANCZOS), (bx + bs + 140, by), blur=12, alpha=80)
-    label(d, (bx + bs//2, by + bs + 42), "Before", 26, sub)
-    label(d, (bx + bs + 140 + bs//2, by + bs + 42), "After", 26, sub)
-    yy = by + bs//2; ax = bx + bs + 40
-    d.line([(ax, yy), (ax + 44, yy)], fill=(120, 132, 156, 255), width=5)
-    d.polygon([(ax + 42, yy - 13), (ax + 64, yy), (ax + 42, yy + 13)], fill=(120, 132, 156, 255))
+    items = [(old_agent_icon(bs * 2), "Original · green"), (teal_agent_icon(bs * 2), "Previous · teal"), (new_agent_icon(bs * 2), "New · black & white")]
+    step = bs + 120
+    for i, (ic, nm) in enumerate(items):
+        x = bx + i * step
+        shadow_paste(sheet, ic.resize((bs, bs), Image.LANCZOS), (x, by), blur=12, alpha=80)
+        label(d, (x + bs//2, by + bs + 42), nm, 26, ink if i == 2 else sub, i == 2)
+        if i < 2:
+            arrow(x + bs + 30, by + bs//2)
 
-    tx = bx + 2 * bs + 140 + 110
-    lines = ["Same layered geometry as designed:",
-             "two offset rounded-square frames form",
-             "a container / portal around a glowing orb,",
-             "with voice resonance arcs and AI sparkles.",
-             "",
-             "Palette shifts to deep teal with",
-             "lime-emerald accents for AgentOS.",
-             "",
-             "Delivered as one VectorDrawable",
-             "(ic_agentos.xml), crisp at any density."]
+    tx = bx
+    lines = ["Same layered geometry: two offset rounded-square frames form a container / portal around a glowing orb,",
+             "with voice resonance arcs and AI sparkles. Recoloured to a restrained black-and-white glass palette:",
+             "obsidian base, crisp glass rim, silver-to-white layered strokes and a luminous white orb."]
     for i, line in enumerate(lines):
-        label(d, (tx, by + 10 + i * 40), line, 26, ink if i == 0 else sub, i == 0, "lm")
+        label(d, (tx, by + bs + 100 + i * 38), line, 25, sub, False, "lm")
 
-    d.line([(M, 800), (W - M, 800)], fill=line_col, width=2)
+    d.line([(M, 820), (W - M, 820)], fill=line_col, width=2)
 
     # ---------- Band 2: light / dark backgrounds ----------
-    b2 = 850
+    b2 = 870
     heading(M, b2, "Light vs dark home-screen background")
     pw, ph = 980, 400
     for i, (top, bot, tc) in enumerate([((236, 242, 250), (206, 222, 240), (40, 50, 70, 255)),
                                         ((28, 30, 40), (10, 11, 16), (225, 230, 240, 255))]):
         wp = vgrad(pw, ph, top, bot); wd = ImageDraw.Draw(wp)
-        wp.alpha_composite(old_agent_icon(480, old_icon).resize((230, 230), Image.LANCZOS), (150, 60))
-        wp.alpha_composite(new_agent_icon(480).resize((230, 230), Image.LANCZOS), (600, 60))
-        wd.text((265, 335), "Before · AgentOS", font=font(26), fill=tc, anchor="mm")
-        wd.text((715, 335), "After · AgentOS", font=font(26), fill=tc, anchor="mm")
+        trio = [(old_agent_icon(480), "Original"), (teal_agent_icon(480), "Previous · teal"), (new_agent_icon(480), "New · B&W")]
+        for j, (ic, nm) in enumerate(trio):
+            x = 95 + j * 300
+            wp.alpha_composite(ic.resize((210, 210), Image.LANCZOS), (x, 65))
+            wd.text((x + 105, 322), nm, font=font(26), fill=tc, anchor="mm")
         sheet.alpha_composite(rounded_panel(wp), (M + i * (pw + 80), b2 + 44))
 
-    d.line([(M, 1360), (W - M, 1360)], fill=line_col, width=2)
+    d.line([(M, 1380), (W - M, 1380)], fill=line_col, width=2)
 
     # ---------- Band 3: small sizes (drawn at their true pixel size) ----------
-    cy = 1400
-    heading(M, cy, "Small launcher sizes at true pixel size  ·  top: before, bottom: after")
+    cy = 1420
+    heading(M, cy, "Small launcher sizes at true pixel size  ·  top: previous teal, bottom: new black & white")
     panel_w, panel_h = W - 2 * M, 560
     half = panel_w // 2
     panel = Image.new("RGBA", (panel_w, panel_h), (0, 0, 0, 0))
     panel.alpha_composite(vgrad(half, panel_h, (236, 242, 250), (214, 226, 242)), (0, 0))
     panel.alpha_composite(vgrad(panel_w - half, panel_h, (30, 32, 42), (12, 13, 18)), (half, 0))
     pdr = ImageDraw.Draw(panel)
-    old_big = old_agent_icon(768, old_icon)
+    old_big = teal_agent_icon(768)
     new_big = new_agent_icon(768)
     sizes = (48, 72, 96, 144, 192)
     gap = 44
@@ -486,11 +503,11 @@ def build_preview(out, old_icon=None):
     row_before_bottom, row_after_bottom = 262, 520
     for off, tc, nm in [(0, (40, 50, 70, 255), "Light"), (half, (225, 230, 240, 255), "Dark")]:
         half_w = half if off == 0 else panel_w - half
-        tag_w = 110
+        tag_w = 130
         area_x = off + tag_w + 20
         x = area_x + (off + half_w - 30 - area_x - total) / 2
-        pdr.text((off + 30, (row_before_bottom - 192 + row_before_bottom) / 2), "Before", font=font(24), fill=tc, anchor="lm")
-        pdr.text((off + 30, row_after_bottom - 96), "After", font=font(24), fill=tc, anchor="lm")
+        pdr.text((off + 30, (row_before_bottom - 192 + row_before_bottom) / 2), "Teal", font=font(24), fill=tc, anchor="lm")
+        pdr.text((off + 30, row_after_bottom - 96), "B&W", font=font(24), fill=tc, anchor="lm")
         pdr.text((off + 30, 34), nm, font=font(24, True), fill=tc, anchor="lm")
         for px in sizes:
             cx = x + px / 2

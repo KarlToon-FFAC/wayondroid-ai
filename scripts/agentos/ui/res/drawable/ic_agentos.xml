@@ -10,9 +10,9 @@
             android:pathData="M0,0 H108 V108 H0 Z">
             <aapt:attr name="android:fillColor">
                 <gradient android:type="linear" android:startX="0" android:startY="0" android:endX="108" android:endY="108">
-                    <item android:offset="0" android:color="#FF124A42" />
-                    <item android:offset="0.5" android:color="#FF0B2B2B" />
-                    <item android:offset="1" android:color="#FF051415" />
+                    <item android:offset="0" android:color="#FF2B2B30" />
+                    <item android:offset="0.5" android:color="#FF151517" />
+                    <item android:offset="1" android:color="#FF070708" />
                 </gradient>
             </aapt:attr>
         </path>
@@ -20,9 +20,9 @@
             android:pathData="M0,0 H108 V108 H0 Z">
             <aapt:attr name="android:fillColor">
                 <gradient android:type="radial" android:centerX="54" android:centerY="52" android:gradientRadius="46">
-                    <item android:offset="0" android:color="#6B1FD1B0" />
-                    <item android:offset="0.55" android:color="#1F1FD1B0" />
-                    <item android:offset="1" android:color="#001FD1B0" />
+                    <item android:offset="0" android:color="#6BFFFFFF" />
+                    <item android:offset="0.55" android:color="#1FFFFFFF" />
+                    <item android:offset="1" android:color="#00FFFFFF" />
                 </gradient>
             </aapt:attr>
         </path>
@@ -30,8 +30,8 @@
             android:pathData="M0,0 H108 V108 H0 Z">
             <aapt:attr name="android:fillColor">
                 <gradient android:type="radial" android:centerX="80" android:centerY="88" android:gradientRadius="40">
-                    <item android:offset="0" android:color="#4C2EA8FF" />
-                    <item android:offset="1" android:color="#002EA8FF" />
+                    <item android:offset="0" android:color="#4CC9CDD4" />
+                    <item android:offset="1" android:color="#00C9CDD4" />
                 </gradient>
             </aapt:attr>
         </path>
@@ -45,6 +45,20 @@
             </aapt:attr>
         </path>
     </group>
+    <path
+        android:pathData="M26,2.9 H82 A23.1,23.1 0 0 1 105.1,26 V82 A23.1,23.1 0 0 1 82,105.1 H26 A23.1,23.1 0 0 1 2.9,82 V26 A23.1,23.1 0 0 1 26,2.9 Z"
+        android:fillColor="#00000000"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round">
+        <aapt:attr name="android:strokeColor">
+            <gradient android:type="linear" android:startX="2" android:startY="2" android:endX="106" android:endY="106">
+                <item android:offset="0" android:color="#B3FFFFFF" />
+                <item android:offset="0.45" android:color="#4DFFFFFF" />
+                <item android:offset="1" android:color="#26FFFFFF" />
+            </gradient>
+        </aapt:attr>
+    </path>
     <group android:pivotX="54" android:pivotY="54" android:scaleX="0.955" android:scaleY="0.955">
         <path
             android:pathData="M28.5,62 a28,28 0 1 0 56,0 a28,28 0 1 0 -56,0 Z">
@@ -59,8 +73,8 @@
             android:pathData="M42.5,27.5 H60.5 A12.5,12.5 0 0 1 73,40 V58 A12.5,12.5 0 0 1 60.5,70.5 H42.5 A12.5,12.5 0 0 1 30,58 V40 A12.5,12.5 0 0 1 42.5,27.5 Z">
             <aapt:attr name="android:fillColor">
                 <gradient android:type="linear" android:startX="30" android:startY="27.5" android:endX="73" android:endY="70.5">
-                    <item android:offset="0" android:color="#802BC7A8" />
-                    <item android:offset="1" android:color="#571E8FB8" />
+                    <item android:offset="0" android:color="#80E1E4E9" />
+                    <item android:offset="1" android:color="#579DA2AB" />
                 </gradient>
             </aapt:attr>
         </path>
@@ -72,12 +86,12 @@
             android:strokeLineJoin="round">
             <aapt:attr name="android:strokeColor">
                 <gradient android:type="linear" android:startX="30" android:startY="27.5" android:endX="73" android:endY="70.5">
-                    <item android:offset="0" android:color="#CCB6FF7A" />
-                    <item android:offset="1" android:color="#661FA6E0" />
+                    <item android:offset="0" android:color="#CCFFFFFF" />
+                    <item android:offset="1" android:color="#66AEB3BC" />
                 </gradient>
             </aapt:attr>
         </path>
-        <path android:pathData="M47.5,39.3 H65.5 A10.7,10.7 0 0 1 76.2,50 V68 A10.7,10.7 0 0 1 65.5,78.7 H47.5 A10.7,10.7 0 0 1 36.8,68 V50 A10.7,10.7 0 0 1 47.5,39.3 Z" android:fillColor="#FF06201F" android:fillAlpha="0.62" />
+        <path android:pathData="M47.5,39.3 H65.5 A10.7,10.7 0 0 1 76.2,50 V68 A10.7,10.7 0 0 1 65.5,78.7 H47.5 A10.7,10.7 0 0 1 36.8,68 V50 A10.7,10.7 0 0 1 47.5,39.3 Z" android:fillColor="#FF0B0B0D" android:fillAlpha="0.62" />
         <path
             android:pathData="M47.5,39.3 H65.5 A10.7,10.7 0 0 1 76.2,50 V68 A10.7,10.7 0 0 1 65.5,78.7 H47.5 A10.7,10.7 0 0 1 36.8,68 V50 A10.7,10.7 0 0 1 47.5,39.3 Z">
             <aapt:attr name="android:fillColor">
@@ -96,9 +110,9 @@
             android:strokeLineJoin="round">
             <aapt:attr name="android:strokeColor">
                 <gradient android:type="linear" android:startX="35" android:startY="37.5" android:endX="78" android:endY="80.5">
-                    <item android:offset="0" android:color="#FFB6FF7A" />
-                    <item android:offset="0.5" android:color="#FF2FE0C0" />
-                    <item android:offset="1" android:color="#FF1FA6E0" />
+                    <item android:offset="0" android:color="#FFFFFFFF" />
+                    <item android:offset="0.5" android:color="#FFE3E5EA" />
+                    <item android:offset="1" android:color="#FFAEB3BC" />
                 </gradient>
             </aapt:attr>
         </path>
@@ -119,9 +133,9 @@
             android:pathData="M36.1,59 a20.4,20.4 0 1 0 40.8,0 a20.4,20.4 0 1 0 -40.8,0 Z">
             <aapt:attr name="android:fillColor">
                 <gradient android:type="radial" android:centerX="56.5" android:centerY="59" android:gradientRadius="20.4">
-                    <item android:offset="0" android:color="#80A8FFC8" />
-                    <item android:offset="0.5" android:color="#3322C9A6" />
-                    <item android:offset="1" android:color="#0022C9A6" />
+                    <item android:offset="0" android:color="#80F3F4F6" />
+                    <item android:offset="0.5" android:color="#33C3C7CE" />
+                    <item android:offset="1" android:color="#00C3C7CE" />
                 </gradient>
             </aapt:attr>
         </path>
@@ -129,10 +143,10 @@
             android:pathData="M46.3,59 a10.2,10.2 0 1 0 20.4,0 a10.2,10.2 0 1 0 -20.4,0 Z">
             <aapt:attr name="android:fillColor">
                 <gradient android:type="radial" android:centerX="53.1" android:centerY="55" android:gradientRadius="12.75">
-                    <item android:offset="0" android:color="#FFF4FFE6" />
-                    <item android:offset="0.32" android:color="#FFA8FFC8" />
-                    <item android:offset="0.72" android:color="#FF22C9A6" />
-                    <item android:offset="1" android:color="#FF0C5F6E" />
+                    <item android:offset="0" android:color="#FFFFFFFF" />
+                    <item android:offset="0.32" android:color="#FFF3F4F6" />
+                    <item android:offset="0.72" android:color="#FFC3C7CE" />
+                    <item android:offset="1" android:color="#FF6B7079" />
                 </gradient>
             </aapt:attr>
         </path>
@@ -155,8 +169,8 @@
             android:strokeAlpha="0.95">
             <aapt:attr name="android:strokeColor">
                 <gradient android:type="linear" android:startX="56.5" android:startY="39" android:endX="56.5" android:endY="79">
-                    <item android:offset="0" android:color="#FFB6FF7A" />
-                    <item android:offset="1" android:color="#FF8FF0E0" />
+                    <item android:offset="0" android:color="#FFFFFFFF" />
+                    <item android:offset="1" android:color="#FFD5D8DE" />
                 </gradient>
             </aapt:attr>
         </path>
@@ -169,12 +183,12 @@
             android:strokeAlpha="0.65">
             <aapt:attr name="android:strokeColor">
                 <gradient android:type="linear" android:startX="56.5" android:startY="39" android:endX="56.5" android:endY="79">
-                    <item android:offset="0" android:color="#FFB6FF7A" />
-                    <item android:offset="1" android:color="#FF8FF0E0" />
+                    <item android:offset="0" android:color="#FFFFFFFF" />
+                    <item android:offset="1" android:color="#FFD5D8DE" />
                 </gradient>
             </aapt:attr>
         </path>
-        <path android:pathData="M44.55,65.9 A13.8,13.8 0 0 1 44.55,52.1" android:fillColor="#00000000" android:strokeWidth="1.9" android:strokeLineCap="round" android:strokeLineJoin="round" android:strokeColor="#FFB6FF7A" android:strokeAlpha="0.9" />
+        <path android:pathData="M44.55,65.9 A13.8,13.8 0 0 1 44.55,52.1" android:fillColor="#00000000" android:strokeWidth="1.9" android:strokeLineCap="round" android:strokeLineJoin="round" android:strokeColor="#FFFFFFFF" android:strokeAlpha="0.9" />
         <path android:pathData="M67.8,42.7 C67.8,46.14 68.66,47 72.1,47 C68.66,47 67.8,47.86 67.8,51.3 C67.8,47.86 66.94,47 63.5,47 C66.94,47 67.8,46.14 67.8,42.7 Z" android:fillColor="#FFFFFFFF" />
         <path android:pathData="M44.2,43.9 C44.2,45.74 44.66,46.2 46.5,46.2 C44.66,46.2 44.2,46.66 44.2,48.5 C44.2,46.66 43.74,46.2 41.9,46.2 C43.74,46.2 44.2,45.74 44.2,43.9 Z" android:fillColor="#FFFFFFFF" android:fillAlpha="0.85" />
     </group>
