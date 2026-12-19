@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -51,6 +53,38 @@ func realtimeToolPulse(method, itemType string) bool {
 	}
 }
 
+// Direct realtime tool calls can run without a Codex turn/started event.
+// Track their lifetimes separately. Expire orphaned calls rather than leave
+// the border on for the rest of a long voice session.
+type realtimeWork map[string]time.Time
+
+func (work realtimeWork) observe(method string, item codexItem, now time.Time) bool {
+	switch {
+	case method == "thread/realtime/itemAdded" && item.Type == "handoff_request":
+		work["handoff"] = now.Add(8 * time.Second)
+	case method == "thread/realtime/itemAdded" && item.Type == "function_call":
+		work["call:"+item.CallID] = now.Add(60 * time.Second)
+	case method == "thread/realtime/itemAdded" && item.Type == "function_call_output":
+		delete(work, "call:"+item.CallID)
+	case method == "item/started" && realtimeToolPulse(method, item.Type):
+		work["item:"+item.ID] = now.Add(60 * time.Second)
+	case method == "item/completed" && realtimeToolPulse(method, item.Type):
+		delete(work, "item:"+item.ID)
+	default:
+		return false
+	}
+	return true
+}
+
+func (work realtimeWork) running(now time.Time) bool {
+	for id, until := range work {
+		if !now.Before(until) {
+			delete(work, id)
+		}
+	}
+	return len(work) != 0
+}
+
 func recordRTTranscript(ctx context.Context, role string, done, hasText bool) {
 	if !done && !hasText {
 		return
@@ -87,8 +121,13 @@ func runRealtimeCodex(ctx context.Context, awaitPeer func() (realtimePeer, error
 	if err := checkTaskAuth(guestRoot + "/codex-home/auth.json"); err != nil {
 		return rtAuth
 	}
-
 	isolated := chat.dir == guestRoot+"/rtcheck" || strings.HasPrefix(chat.dir, guestRoot+"/rtcheck/")
+	owner := conversationOwner(guestRoot + "/codex-home/auth.json")
+	if !isolated {
+		if chat.bindOwner(owner) != nil {
+			return rtAccountChanged
+		}
+	}
 	savedThread := chat.threadID()
 	if isolated {
 		savedThread = ""
@@ -104,7 +143,7 @@ func runRealtimeCodex(ctx context.Context, awaitPeer func() (realtimePeer, error
 	}
 	defer closeServer()
 	recordRTStage(ctx, "app_server_started")
-	thread, err := setupRealtimeThread(ctx, rpc, savedThread, models, isolated)
+	thread, rolloutPath, err := setupRealtimeThread(ctx, rpc, savedThread, models, isolated)
 	if err != nil {
 		return err
 	}
@@ -119,24 +158,55 @@ func runRealtimeCodex(ctx context.Context, awaitPeer func() (realtimePeer, error
 	var activeTurn string
 	var transportClosed bool
 	workSession := realtimeID(chat.dir)
+	work := make(realtimeWork)
+	currentCall := func() bool {
+		return workSession == "" || realtimeID(chat.dir) == workSession
+	}
+	spoken := peer.transcript
+	if spoken == nil {
+		spoken = &realtimeTranscript{}
+	}
+	boundThread := savedThread != ""
+	bindMaterializedThread := func() {
+		if !isolated && !boundThread && currentCall() && realtimeRolloutExists(guestRoot, rolloutPath, thread.id) {
+			chat.rememberThread(thread.id)
+			boundThread = chat.threadID() == thread.id
+		}
+	}
+	recordTranscript := func(note realtimeNotification, done bool) {
+		if isolated || !currentCall() {
+			return
+		}
+		if err := spoken.record(chat, note, done); err != nil {
+			fmt.Fprintln(os.Stderr, "agentosd: cannot save the realtime transcript")
+		}
+		if done {
+			bindMaterializedThread()
+		}
+	}
 	workHeartbeat := time.NewTicker(2 * time.Second)
 	defer workHeartbeat.Stop()
 	defer func() {
-		if workSession != "" {
+		if workSession != "" && currentCall() {
 			_ = os.Remove(chat.dir + "/rt.work")
 		}
-		shutdownRealtime(rpc, thread.id, activeTurn, transportClosed)
+		shutdownRealtime(rpc, thread.id, activeTurn, transportClosed, recordTranscript)
+		// thread/start advertises the planned path even when there is no
+		// rollout yet. A pure voice exchange can materialize it during stop.
+		bindMaterializedThread()
 	}()
 	// Codex v3 requires audio output. The media sink discards it unless opted in.
 	outputModality := "audio"
+	initialItems := realtimeInitialItems(chat, isolated)
+	recordRTContext(ctx, savedThread != "", len(initialItems)-1)
 	params := map[string]any{
 		"threadId":                  thread.id,
 		"version":                   "v3",
 		"outputModality":            outputModality,
 		"clientManagedHandoffs":     false,
-		"includeStartupContext":     !isolated,
+		"includeStartupContext":     false,
 		"realtimeStartInstructions": realtimeEnvironment,
-		"initialItems":              []map[string]string{{"role": "developer", "text": realtimeEnvironment}},
+		"initialItems":              initialItems,
 		"transport":                 map[string]string{"type": "webrtc", "sdp": peer.offer},
 	}
 	if err := rpc.request(realtimeSessionStartID, "thread/realtime/start", params); err != nil {
@@ -176,7 +246,8 @@ func runRealtimeCodex(ctx context.Context, awaitPeer func() (realtimePeer, error
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-workHeartbeat.C:
-			if activeTurn != "" {
+			bindMaterializedThread()
+			if (activeTurn != "" || work.running(time.Now())) && currentCall() {
 				publishRealtimeWork(chat.dir, workSession, true)
 			}
 		case <-startupDeadline:
@@ -210,7 +281,7 @@ func runRealtimeCodex(ctx context.Context, awaitPeer func() (realtimePeer, error
 			if isolated {
 				traceRealtimePacket(chat.dir, packet.Method, note)
 			}
-			if realtimeToolPulse(packet.Method, note.Item.Type) {
+			if work.observe(packet.Method, note.Item, time.Now()) {
 				switch packet.Method {
 				case "thread/realtime/itemAdded":
 					switch note.Item.Type {
@@ -224,9 +295,11 @@ func runRealtimeCodex(ctx context.Context, awaitPeer func() (realtimePeer, error
 						recordRTPoint(ctx, rtToolStarted)
 					}
 				}
-				publishRealtimeWork(chat.dir, workSession, activeTurn != "")
+				publishRealtimeWork(chat.dir, workSession, activeTurn != "" || work.running(time.Now()))
 			}
 			switch packet.Method {
+			case "thread/realtime/started":
+				recordRTStage(ctx, "remote_session_started")
 			case "thread/realtime/sdp":
 				if !answered {
 					if !validRealtimeSDP(note.SDP) {
@@ -247,13 +320,15 @@ func runRealtimeCodex(ctx context.Context, awaitPeer func() (realtimePeer, error
 				transportClosed = true
 				return rtRemoteClosed
 			case "thread/realtime/transcript/delta", "thread/realtime/transcript/done":
-				recordRTTranscript(ctx, note.Role, packet.Method == "thread/realtime/transcript/done", note.Delta != "" || note.Text != "")
-				if isolated && packet.Method == "thread/realtime/transcript/done" && note.Role == "assistant" {
+				done := packet.Method == "thread/realtime/transcript/done"
+				recordRTTranscript(ctx, note.Role, done, note.Delta != "" || note.Text != "")
+				recordTranscript(note, done)
+				if isolated && done && note.Role == "assistant" {
 					if observe, ok := ctx.Value(fixtureTranscriptKey{}).(func(string)); ok {
 						observe(note.Text)
 					}
 				}
-				peer.captions.update(note, packet.Method == "thread/realtime/transcript/done")
+				peer.captions.update(note, done)
 			case "turn/started":
 				if note.Turn.ID == "" || note.Turn.ID == activeTurn {
 					continue
@@ -264,10 +339,9 @@ func runRealtimeCodex(ctx context.Context, awaitPeer func() (realtimePeer, error
 					events.finish(true, nil)
 				}
 				activeTurn = note.Turn.ID
+				clear(work)
+				bindMaterializedThread()
 				publishRealtimeWork(chat.dir, workSession, true)
-				if !isolated {
-					chat.rememberThread(thread.id)
-				}
 				usage = turnContextUsage{dir: chat.dir, model: thread.model}
 				events = newCodexEvents(chat)
 				events.accept(codexEvent{Type: "turn.started"})
@@ -292,26 +366,27 @@ func runRealtimeCodex(ctx context.Context, awaitPeer func() (realtimePeer, error
 				}
 				events.finish(note.Turn.Status == "interrupted", nil)
 				events, activeTurn = nil, ""
+				clear(work)
 				publishRealtimeWork(chat.dir, workSession, false)
 			}
 		}
 	}
 }
 
-func setupRealtimeThread(ctx context.Context, rpc steeringRPC, savedThread string, models modelState, isolated bool) (steeringThread, error) {
+func setupRealtimeThread(ctx context.Context, rpc steeringRPC, savedThread string, models modelState, isolated bool) (steeringThread, string, error) {
 	init := map[string]any{
 		"clientInfo":   map[string]string{"name": "agentos_console", "title": "AgentOS Console", "version": "0.1.0"},
 		"capabilities": map[string]bool{"experimentalApi": true},
 	}
 	if err := rpc.request(1, "initialize", init); err != nil {
-		return steeringThread{}, err
+		return steeringThread{}, "", err
 	}
 	var initialized struct{}
 	if err := rpc.waitSetup(1, ctx.Done(), &initialized); err != nil {
-		return steeringThread{}, err
+		return steeringThread{}, "", err
 	}
 	if err := rpc.send(map[string]any{"jsonrpc": "2.0", "method": "initialized"}); err != nil {
-		return steeringThread{}, err
+		return steeringThread{}, "", err
 	}
 	recordRTStage(ctx, "app_server_initialized")
 	params := map[string]any{
@@ -339,27 +414,42 @@ func setupRealtimeThread(ctx context.Context, rpc steeringRPC, savedThread strin
 		params["ephemeral"] = true
 	}
 	if err := rpc.request(2, method, params); err != nil {
-		return steeringThread{}, err
+		return steeringThread{}, "", err
 	}
 	var result struct {
 		Model  string `json:"model"`
 		Thread struct {
-			ID string `json:"id"`
+			ID   string `json:"id"`
+			Path string `json:"path"`
 		} `json:"thread"`
 	}
 	if err := rpc.waitSetup(2, ctx.Done(), &result); err != nil {
-		return steeringThread{}, err
+		return steeringThread{}, "", err
 	}
 	if !threadIDPattern.MatchString(result.Thread.ID) || (savedThread != "" && result.Thread.ID != savedThread) {
-		return steeringThread{}, fmt.Errorf("Codex returned an invalid realtime conversation ID")
+		return steeringThread{}, "", fmt.Errorf("Codex returned an invalid realtime conversation ID")
 	}
 	if validModelID(result.Model) {
 		model = result.Model
 	}
-	return steeringThread{id: result.Thread.ID, model: model}, nil
+	return steeringThread{id: result.Thread.ID, model: model}, result.Thread.Path, nil
 }
 
-func shutdownRealtime(rpc steeringRPC, threadID, turnID string, transportClosed bool) {
+func realtimeRolloutExists(root, path, threadID string) bool {
+	base, err := filepath.Rel(filepath.Join(root, "codex-home", "sessions"), path)
+	if err != nil || strings.HasPrefix(base, "..") || !strings.HasSuffix(base, "-"+threadID+".jsonl") {
+		return false
+	}
+	file, err := openHistoryFile(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	meta, err := readRolloutMeta(bufio.NewReaderSize(file, sessionRecordBytes), path, root)
+	return err == nil && meta.ID == threadID
+}
+
+func shutdownRealtime(rpc steeringRPC, threadID, turnID string, transportClosed bool, transcript func(realtimeNotification, bool)) {
 	awaitTurn := turnID != "" && rpc.request(realtimeInterruptID, "turn/interrupt", map[string]string{
 		"threadId": threadID, "turnId": turnID,
 	}) == nil
@@ -382,14 +472,11 @@ func shutdownRealtime(rpc steeringRPC, threadID, turnID string, transportClosed 
 				}
 				continue
 			}
-			if packet.answerTo(realtimeSessionStopID) {
+			if packet.answerTo(realtimeSessionStopID) && packet.failed() {
 				awaitSession = false
 			}
 			if packet.answerTo(realtimeInterruptID) && packet.failed() {
 				awaitTurn = false
-			}
-			if packet.Method != "turn/completed" && packet.Method != "thread/realtime/closed" {
-				continue
 			}
 			var note realtimeNotification
 			if json.Unmarshal(packet.Params, &note) != nil || note.ThreadID != threadID {
@@ -399,6 +486,8 @@ func shutdownRealtime(rpc steeringRPC, threadID, turnID string, transportClosed 
 				awaitTurn = false
 			} else if packet.Method == "thread/realtime/closed" {
 				awaitSession = false
+			} else if packet.Method == "thread/realtime/transcript/delta" || packet.Method == "thread/realtime/transcript/done" {
+				transcript(note, packet.Method == "thread/realtime/transcript/done")
 			}
 		}
 	}

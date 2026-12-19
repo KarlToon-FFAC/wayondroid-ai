@@ -421,6 +421,12 @@ func run(ctx context.Context) error {
 					return err
 				}
 				if name == "task" {
+					owner := conversationOwner(guestRoot + "/codex-home/auth.json")
+					if err := chat.bindOwner(owner); err != nil {
+						publishVoiceReceipt(consoleDir, receipt, "failed")
+						publish("ERROR", "当前对话属于其他 Codex 账号，请新建对话。")
+						continue
+					}
 					if err := chat.publish(chatRecord{Role: "user", Text: prompt}); err != nil {
 						publishVoiceReceipt(consoleDir, receipt, "failed")
 						publish("ERROR", "无法保存消息，请重试。")

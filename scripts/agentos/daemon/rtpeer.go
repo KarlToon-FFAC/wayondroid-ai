@@ -28,14 +28,14 @@ const (
 
 // newRTPeer creates a peer which accepts 16 kHz signed PCM from input and
 // writes received PCMU audio as 24 kHz signed PCM to output. Only PCMU is
-// offered. Data-channel callbacks receive the JSON event type, never payloads.
+// offered. Data-channel callbacks receive only the type and transient item ID.
 func newRTPeer(
 	ctx context.Context,
 	input io.Reader,
 	output io.Writer,
 	onReady func(),
 	onFailure func(error),
-	onEvent func(string),
+	onEvent func(string, string),
 	accepted <-chan struct{},
 ) (offer string, answer func(string) error, closePeer func(), err error) {
 	if ctx == nil {
@@ -138,10 +138,11 @@ func newRTPeer(
 	}
 	dataChannel.OnMessage(func(message webrtc.DataChannelMessage) {
 		var event struct {
-			Type string `json:"type"`
+			Type   string `json:"type"`
+			ItemID string `json:"item_id"`
 		}
 		if onEvent != nil && json.Unmarshal(message.Data, &event) == nil {
-			onEvent(event.Type)
+			onEvent(event.Type, event.ItemID)
 		}
 	})
 
@@ -413,24 +414,14 @@ func sendPCMU(ctx context.Context, input io.Reader, track *webrtc.TrackLocalStat
 func receivePCMU(ctx context.Context, track *webrtc.TrackRemote, output io.Writer, onFailure func(error)) {
 	previous := int16(0)
 	pcmBytes := make([]byte, pcmuSamplesPerFrame*3*2)
-	for {
-		packet, _, err := track.ReadRTP()
-		if err != nil {
-			if ctx.Err() == nil {
-				onFailure(rtMediaOutputFailed)
-			}
-			return
-		}
-		if len(packet.Payload) == 0 {
-			continue
-		}
-		size := len(packet.Payload) * 3 * 2
+	play := func(payload []byte) error {
+		size := len(payload) * 3 * 2
 		if size > len(pcmBytes) {
 			// The negotiated codec doesn't require a 20 ms receive packet.
 			pcmBytes = make([]byte, size)
 		}
 		buf := pcmBytes[:size]
-		for i, encoded := range packet.Payload {
+		for i, encoded := range payload {
 			sample := muLawToLinear(encoded)
 			delta := int32(sample) - int32(previous)
 			upsampled := [3]int16{
@@ -443,13 +434,39 @@ func receivePCMU(ctx context.Context, track *webrtc.TrackRemote, output io.Write
 			}
 			previous = sample
 		}
-		if err = writeAll(output, buf); err != nil {
-			if ctx.Err() == nil {
-				if errors.Is(err, rtPlaybackLimit) {
-					onFailure(rtPlaybackLimit)
-				} else {
-					onFailure(rtPlaybackIO)
+		return writeAll(output, buf)
+	}
+	var queue replyPackets
+	var deadline time.Time
+	for ctx.Err() == nil {
+		if deadline != queue.deadline {
+			deadline = queue.deadline
+			if err := track.SetReadDeadline(deadline); err != nil {
+				if ctx.Err() == nil {
+					onFailure(rtMediaOutputFailed)
 				}
+				return
+			}
+		}
+		packet, _, err := track.ReadRTP()
+		if ctx.Err() != nil {
+			return
+		}
+		var timeout net.Error
+		switch {
+		case err == nil:
+			err = queue.push(packet.SequenceNumber, packet.Payload, play)
+		case !deadline.IsZero() && errors.As(err, &timeout) && timeout.Timeout():
+			err = queue.flush(play)
+		default:
+			onFailure(rtMediaOutputFailed)
+			return
+		}
+		if err != nil {
+			if errors.Is(err, rtPlaybackLimit) {
+				onFailure(rtPlaybackLimit)
+			} else {
+				onFailure(rtPlaybackIO)
 			}
 			return
 		}

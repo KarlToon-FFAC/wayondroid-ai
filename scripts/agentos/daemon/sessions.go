@@ -20,6 +20,12 @@ type sessionInfo struct {
 	ID        string `json:"id"`
 	Title     string `json:"title"`
 	UpdatedAt int64  `json:"updatedAt"`
+	owner     string
+}
+
+type archivedSession struct {
+	sessionInfo
+	Owner string `json:"owner,omitempty"`
 }
 
 type indexedSession struct {
@@ -64,10 +70,14 @@ func (history *sessionHistory) save(chat *transcript) error {
 	if !regularDirectory(dir) {
 		return fmt.Errorf("session history directory is unavailable")
 	}
-	info := sessionInfo{ID: id, Title: historyTitle(records), UpdatedAt: time.Now().UnixMilli()}
+	owner, err := chat.owner()
+	if err != nil {
+		return err
+	}
+	info := sessionInfo{ID: id, Title: historyTitle(records), UpdatedAt: time.Now().UnixMilli(), owner: owner}
 	var data bytes.Buffer
 	encoder := json.NewEncoder(&data)
-	if err := encoder.Encode(info); err != nil {
+	if err := encoder.Encode(archivedSession{sessionInfo: info, Owner: owner}); err != nil {
 		return err
 	}
 	for _, record := range records {
@@ -100,10 +110,12 @@ func (history *sessionHistory) readArchives() map[string]sessionInfo {
 		if err != nil {
 			continue
 		}
-		var info sessionInfo
-		err = json.NewDecoder(io.LimitReader(file, 4096)).Decode(&info)
+		var archive archivedSession
+		err = json.NewDecoder(io.LimitReader(file, 4096)).Decode(&archive)
 		file.Close()
-		if err == nil && info.ID == id {
+		if err == nil && archive.ID == id {
+			info := archive.sessionInfo
+			info.owner = archive.Owner
 			info.Title = safeHistoryTitle(info.Title)
 			archives[id] = info
 		}
@@ -113,11 +125,16 @@ func (history *sessionHistory) readArchives() map[string]sessionInfo {
 
 func (history *sessionHistory) publish(chat *transcript) error {
 	all := make(map[string]sessionInfo)
+	owner := conversationOwner(filepath.Join(history.root, "codex-home", "auth.json"))
 	for id, found := range history.imports {
 		all[id] = found.sessionInfo
 	}
 	for id, saved := range history.archives {
-		all[id] = saved
+		if saved.owner == "" || saved.owner == owner {
+			all[id] = saved
+		} else {
+			delete(all, id)
+		}
 	}
 	sessions := make([]sessionInfo, 0, len(all))
 	for _, info := range all {
@@ -150,8 +167,15 @@ func (history *sessionHistory) open(chat *transcript, id string) error {
 		return nil
 	}
 	var records []chatRecord
-	var err error
-	if _, saved := history.archives[id]; saved {
+	owner := conversationOwner(filepath.Join(history.root, "codex-home", "auth.json"))
+	current, err := chat.owner()
+	if err != nil || (current != "" && owner != current) {
+		return fmt.Errorf("current conversation belongs to a different Codex account")
+	}
+	if archive, saved := history.archives[id]; saved {
+		if archive.owner != "" && archive.owner != owner {
+			return fmt.Errorf("saved conversation belongs to a different Codex account")
+		}
 		records, err = history.archivedRecords(id)
 	} else if imported, found := history.imports[id]; found {
 		records, err = readImportedRecords(imported, history.root)
@@ -163,6 +187,11 @@ func (history *sessionHistory) open(chat *transcript, id string) error {
 	}
 	if err := history.save(chat); err != nil {
 		return err
+	}
+	if owner != "" {
+		if err := chat.bindOwner(owner); err != nil {
+			return err
+		}
 	}
 	return chat.restore(id, records)
 }

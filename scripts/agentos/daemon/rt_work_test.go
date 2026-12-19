@@ -1,6 +1,37 @@
 package main
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
+
+func TestRealtimeDirectWorkLease(t *testing.T) {
+	work := make(realtimeWork)
+	now := time.Now()
+	const add = "thread/realtime/itemAdded"
+	work.observe(add, codexItem{Type: "function_call", CallID: "a"}, now)
+	work.observe(add, codexItem{Type: "function_call", CallID: "b"}, now)
+	work.observe(add, codexItem{Type: "function_call_output", CallID: "b"}, now)
+	if !work.running(now.Add(20 * time.Second)) {
+		t.Fatal("parallel tool disappeared")
+	}
+	work.observe(add, codexItem{Type: "function_call_output", CallID: "a"}, now)
+	if work.running(now) {
+		t.Fatal("completed task left glow on")
+	}
+	work.observe("item/started", codexItem{Type: "mcpToolCall", ID: "x"}, now)
+	if !work.running(now.Add(12 * time.Second)) {
+		t.Fatal("long tool disappeared")
+	}
+	work.observe("item/completed", codexItem{Type: "mcpToolCall", ID: "x"}, now)
+	if work.running(now) {
+		t.Fatal("stale item")
+	}
+	work.observe(add, codexItem{Type: "handoff_request"}, now)
+	if !work.running(now.Add(3*time.Second)) || work.running(now.Add(time.Minute)) {
+		t.Fatal("invalid handoff expiry")
+	}
+}
 
 func TestRealtimeWorkSignal(t *testing.T) {
 	dir := t.TempDir()

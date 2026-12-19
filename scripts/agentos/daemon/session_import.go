@@ -95,7 +95,7 @@ func (history *sessionHistory) scanRollouts(ctx context.Context) map[string]inde
 			})
 			if title != "" {
 				if _, exists := imports[meta.ID]; !exists {
-					imports[meta.ID] = indexedSession{sessionInfo{meta.ID, title, candidate.modified}, candidate.path}
+					imports[meta.ID] = indexedSession{sessionInfo{ID: meta.ID, Title: title, UpdatedAt: candidate.modified}, candidate.path}
 				}
 			}
 		}

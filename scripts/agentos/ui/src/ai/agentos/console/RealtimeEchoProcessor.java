@@ -19,6 +19,8 @@ final class RealtimeEchoProcessor {
     private final short[] averagedReference = new short[REFERENCE_SIZE];
     private final short[] coarseMicrophone = new short[320];
     private long nextReferenceTime = NO_SAMPLE;
+    private long segmentStart;
+    private long segmentFrames;
     private int resamplePhase;
     private int resampleMiddle;
     private int onsetSamples;
@@ -37,10 +39,13 @@ final class RealtimeEchoProcessor {
     /** firstTimeNs estimates when the first newly queued frame reaches the playback head. */
     synchronized void addPlayback(byte[] pcm, int offset, int bytes, long firstTimeNs, boolean contiguous) {
         long firstTime = sampleTime(firstTimeNs);
-        if (nextReferenceTime == NO_SAMPLE || (!contiguous && firstTime > nextReferenceTime + 96)) {
-            nextReferenceTime = firstTime;
+        if (nextReferenceTime == NO_SAMPLE || !contiguous) {
+            nextReferenceTime = nextReferenceTime == NO_SAMPLE ? firstTime : Math.max(firstTime, nextReferenceTime);
+            segmentStart = nextReferenceTime;
+            segmentFrames = 0;
             resamplePhase = 0;
         }
+        segmentFrames += bytes / 2;
         for (int i = offset; i + 1 < offset + bytes; i += 2) {
             short sample = (short) ((pcm[i] & 0xff) | (pcm[i + 1] << 8));
             // Samples at positions 0 and 1.5 of each three input frames.
@@ -55,6 +60,25 @@ final class RealtimeEchoProcessor {
                 resamplePhase = 0;
             }
         }
+    }
+
+    /** Remove references for queued output that was never played. */
+    synchronized void discardQueuedPlayback(long frames) {
+        resetOnset();
+        if (nextReferenceTime == NO_SAMPLE) return;
+        long retainedFrames = Math.max(0, segmentFrames - frames);
+        long cutoff = segmentStart + (retainedFrames * 2 + 1) / 3;
+        for (long time = Math.max(cutoff, nextReferenceTime - REFERENCE_SIZE);
+             time < nextReferenceTime; time++) {
+            int slot = (int) time & REFERENCE_MASK;
+            if (referenceTimes[slot] == time) referenceTimes[slot] = NO_SAMPLE;
+        }
+        for (long start = Math.max(cutoff - DOWNSAMPLE + 1, nextReferenceTime - REFERENCE_SIZE);
+             start <= nextReferenceTime - DOWNSAMPLE; start++) {
+            int slot = (int) start & REFERENCE_MASK;
+            if (averagedTimes[slot] == start) averagedTimes[slot] = NO_SAMPLE;
+        }
+        nextReferenceTime = NO_SAMPLE;
     }
 
     synchronized boolean process(short[] microphone, int count, long firstTimeNs,

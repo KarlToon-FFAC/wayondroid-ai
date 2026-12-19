@@ -21,6 +21,14 @@ type replySink struct {
 	written int64
 }
 
+// Only count bytes actually handed to rt.out. Muted packets are discarded
+// upstream and must never advance the playback cursor.
+func (s *replySink) position() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.written
+}
+
 func (s *replySink) Write(data []byte) (int, error) {
 	if !s.enabled.Load() {
 		return len(data), nil
@@ -49,6 +57,7 @@ const (
 	rtBusy                 rtReason = "busy"
 	rtDaemonRestarted      rtReason = "daemon_restarted"
 	rtAuth                 rtReason = "auth"
+	rtAccountChanged       rtReason = "account_changed"
 	rtSetupFailed          rtReason = "setup_failed"
 	rtStartupTimeout       rtReason = "startup_timeout"
 	rtCaptureHeartbeatLost rtReason = "capture_heartbeat_lost"
@@ -226,10 +235,11 @@ func serveRT(parent context.Context, id string, chat *transcript, models modelSt
 }
 
 type realtimePeer struct {
-	captions *rtCaptions
-	offer    string
-	answer   func(string) error
-	accepted chan struct{}
+	captions   *rtCaptions
+	transcript *realtimeTranscript
+	offer      string
+	answer     func(string) error
+	accepted   chan struct{}
 }
 
 func bridgeRT(ctx context.Context, in io.Reader, out io.Writer, chat *transcript, models modelState, connected func()) error {
@@ -240,10 +250,15 @@ func bridgeRT(ctx context.Context, in io.Reader, out io.Writer, chat *transcript
 		defer close(peerDone)
 		accepted := make(chan struct{})
 		captions := newRTCaptions(chat.dir, realtimeID(chat.dir))
-		offer, answer, closePeer, err := newRTPeer(ctx, in, out, connected, cancel, func(name string) {
+		transcript := &realtimeTranscript{}
+		captions.onSpeechStart = transcript.speechStarted
+		if sink, ok := out.(*replySink); ok {
+			captions.trackPlayback(sink)
+		}
+		offer, answer, closePeer, err := newRTPeer(ctx, in, out, connected, cancel, func(name, itemID string) {
 			recordRTBufferEvent(ctx, name)
 			if ctx.Err() == nil {
-				captions.bufferEvent(name)
+				captions.bufferEvent(name, itemID)
 			}
 		}, accepted)
 		if err != nil {
@@ -252,7 +267,7 @@ func bridgeRT(ctx context.Context, in io.Reader, out io.Writer, chat *transcript
 		}
 		defer closePeer()
 		recordRTStage(ctx, "local_offer_ready")
-		ready <- realtimePeer{offer: offer, answer: answer, accepted: accepted, captions: captions}
+		ready <- realtimePeer{offer: offer, answer: answer, accepted: accepted, captions: captions, transcript: transcript}
 		<-ctx.Done()
 	}()
 	defer func() {
@@ -335,9 +350,20 @@ type realtimeTiming struct {
 	total     int
 	dirty     bool
 
-	backlog, reported rtBacklog
-	reportedAt        time.Time
-	publishMu         sync.Mutex
+	backlog, reported                             rtBacklog
+	reportedAt                                    time.Time
+	publishMu                                     sync.Mutex
+	hasContext, resumed, disconnected             bool
+	historyItems, remoteStarts, networkRecoveries int
+}
+
+func recordRTContext(ctx context.Context, resumed bool, items int) {
+	if timing, ok := ctx.Value(realtimeTimingKey{}).(*realtimeTiming); ok {
+		timing.mu.Lock()
+		defer timing.mu.Unlock()
+		timing.hasContext, timing.resumed, timing.historyItems = true, resumed, items
+		timing.dirty = true
+	}
 }
 
 func recordRTStage(ctx context.Context, stage string) {
@@ -396,13 +422,26 @@ func (timing *realtimeTiming) record(stage string) {
 	case "request_received", "capture_ready", "app_server_started", "app_server_initialized",
 		"thread_ready", "local_offer_ready", "remote_start_sent", "remote_ack", "remote_answer_applied",
 		"ice_connected", "ice_disconnected", "peer_connected", "first_input_packet", "first_voiced_packet",
-		"rtp_write_interrupted", "rtp_write_resumed",
+		"rtp_write_interrupted", "rtp_write_resumed", "remote_session_started",
 		"first_user_transcript", "first_assistant_transcript", "first_turn_started", "remote_error", "session_ended":
 	default:
 		return
 	}
 	timing.mu.Lock()
 	defer timing.mu.Unlock()
+	switch stage {
+	case "remote_session_started":
+		timing.remoteStarts++
+		timing.dirty = true
+	case "ice_disconnected":
+		timing.disconnected = true
+	case "ice_connected":
+		if timing.disconnected {
+			timing.disconnected = false
+			timing.networkRecoveries++
+			timing.dirty = true
+		}
+	}
 	for _, entry := range timing.stages {
 		if name, _, _ := strings.Cut(entry, " "); name == stage {
 			return
@@ -425,6 +464,14 @@ func (t *realtimeTiming) snapshot(now time.Time) []byte {
 		return nil
 	}
 	var out strings.Builder
+	if t.hasContext {
+		resumed := 0
+		if t.resumed {
+			resumed = 1
+		}
+		fmt.Fprintf(&out, "call_started_ms %d\nthread_resumed %d\nhistory_items %d\nremote_start_count %d\nice_recovery_count %d\n",
+			t.startedAt.UnixMilli(), resumed, t.historyItems, t.remoteStarts, t.networkRecoveries)
+	}
 	for _, line := range t.stages {
 		out.WriteString(line)
 		out.WriteByte('\n')

@@ -17,6 +17,7 @@ public final class RealtimeEchoProcessorTest {
         detectsSpeechWithPlatformEchoCancellation();
         rejectsBackgroundNoiseAndRearmsAfterPause();
         rejectsDigitalSilenceAndResetsSpeechOnset();
+        forgetsFlushedAudioAndKeepsRenderedEcho();
         System.out.println("PASS: echo rejection, adaptive subtraction, duplex barge-in, and onset rearming");
     }
 
@@ -91,6 +92,27 @@ public final class RealtimeEchoProcessorTest {
         check(rms(silence) == 0, "echo removal changed a zero PCM frame");
         check(!test.process(14, test.microphone(14, 0, 2_000, 0), true, true), "zero PCM retained a prior onset");
         check(test.process(15, test.microphone(15, 0, 2_000, 0), true, true), "speech after silence did not interrupt");
+    }
+
+    private static void forgetsFlushedAudioAndKeepsRenderedEcho() {
+        Fixture test = new Fixture();
+        test.processor.addPlayback(test.output, 0, test.output.length, ORIGIN, false);
+        test.processor.discardQueuedPlayback(OUTPUT_RATE * 3 / 5);
+        for (int frame = 10; frame < 15; frame++) {
+            short[] echo = test.microphone(frame, .48, 0, 30);
+            double before = rms(echo);
+            check(!test.processor.process(echo, echo.length, ORIGIN + frame * 20_000_000L,
+                    true, true, true), "rendered echo triggered after flushing the queued tail");
+            check(rms(echo) < before * .15, "flush removed the reference for already played audio");
+        }
+
+        for (int frame = 34; frame < 36; frame++) {
+            short[] mic = test.microphone(frame, .48, 0, 30);
+            short[] original = mic.clone();
+            boolean onset = test.processor.process(mic, mic.length, ORIGIN + frame * 20_000_000L, true, true, true);
+            check(onset == (frame == 35), "flushed PCM still matched a later microphone signal");
+            check(java.util.Arrays.equals(mic, original), "unplayed PCM modified the microphone signal");
+        }
     }
 
     private static double rms(short[] input) {

@@ -17,6 +17,25 @@ func newTestRTTiming() (context.Context, *realtimeTiming) {
 	return context.WithValue(context.Background(), realtimeTimingKey{}, timing), timing
 }
 
+func TestRTConnectionCounts(t *testing.T) {
+	ctx, timing := newTestRTTiming()
+	recordRTContext(ctx, true, 11)
+	recordRTStage(ctx, "remote_session_started")
+	recordRTStage(ctx, "ice_connected")
+	recordRTStage(ctx, "ice_disconnected")
+	recordRTStage(ctx, "ice_connected")
+	recordRTStage(ctx, "ice_connected")
+	got := timingFields(t, timing.snapshot(time.Now()))
+	if got["thread_resumed"] != 1 || got["history_items"] != 11 || got["remote_start_count"] != 1 || got["ice_recovery_count"] != 1 {
+		t.Fatal(got)
+	}
+	recordRTStage(ctx, "remote_session_started")
+	got = timingFields(t, timing.snapshot(time.Now()))
+	if got["remote_start_count"] != 2 || got["ice_recovery_count"] != 1 {
+		t.Fatal(got)
+	}
+}
+
 func timingFields(t *testing.T, data []byte) map[string]uint64 {
 	t.Helper()
 	fields := make(map[string]uint64)

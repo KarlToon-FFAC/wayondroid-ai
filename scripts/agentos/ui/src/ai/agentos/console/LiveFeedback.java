@@ -42,8 +42,8 @@ final class LiveFeedback {
     private static final String REALTIME = "RUNNING realtime";
     private static final long HOLD_MS = 4700;
     private static final long FADE_MS = 650;
-    private static final long WORK_LEASE_MS = 5500;
-    private static final long WORK_PULSE_MS = 1000;
+    private static final long WORK_LEASE_MS = 8500;
+    private static final long WORK_PULSE_MS = 1800;
     private static final Pattern AUTH_TEXT = Pattern.compile(
             "\\b[A-Z0-9]{4,6}-[A-Z0-9]{4,6}\\b|(?i:auth\\.openai\\.com|\\b(?:sk-|sess-)[a-z0-9_-]+"
             + "|\\bbearer\\s|access[_ -]?token|refresh[_ -]?token|device[_ -]?code|api[_ -]?key)|设备码|验证码");
@@ -88,10 +88,11 @@ final class LiveFeedback {
         setSuppressed(hidden || permissionWindow);
         if (!reading && now >= nextRead) {
             reading = true;
+            String callId = VoiceSessionService.currentCallId();
             nextRead = now + (active || RUNNING.equals(status) || REALTIME.equals(status) ? 200 : 500);
             reader.execute(() -> {
                 String state = readFirstLine(response, 48);
-                boolean working = REALTIME.equals(state) && readRealtimeWork();
+                boolean working = (callId != null || REALTIME.equals(state)) && readRealtimeWork(callId);
                 List<ConversationHistory.Entry> entries;
                 try {
                     entries = history.read();
@@ -101,7 +102,16 @@ final class LiveFeedback {
                 List<ConversationHistory.Entry> snapshot = entries;
                 main.post(() -> {
                     reading = false;
-                    if (!closed) accept(state, working, snapshot, SystemClock.uptimeMillis());
+                    if (closed) return;
+                    String current = VoiceSessionService.currentCallId();
+                    if (!java.util.Objects.equals(callId, current)) {
+                        nextRead = 0;
+                        realtimeCueUntil = 0;
+                        return;
+                    }
+                    // The generic response file also carries settings/task
+                    // notices. Only this live call owns its work heartbeat.
+                    accept(current == null ? state : REALTIME, working, snapshot, SystemClock.uptimeMillis());
                 });
             });
         }
@@ -185,8 +195,9 @@ final class LiveFeedback {
         }
     }
 
-    private boolean readRealtimeWork() {
+    private boolean readRealtimeWork(String callId) {
         String session = readFirstLine(realtimeStatus, 128);
+        if (callId != null && (session == null || !session.startsWith(callId + " "))) return false;
         String work = readFirstLine(realtimeWork, 128);
         return realtimeWorkIsCurrent(session, work, System.currentTimeMillis() - realtimeWork.lastModified());
     }
@@ -212,6 +223,7 @@ final class LiveFeedback {
                 surface.clear();
             }
             realtimeMode = true;
+            if (working) realtimeCueUntil = Math.max(realtimeCueUntil, now + 450);
             boolean showEdge = working || now < realtimeCueUntil;
             if (showEdge && !active) {
                 beginRealtime(now);
@@ -334,6 +346,7 @@ final class LiveFeedback {
     }
 
     private void render(long now) {
+        if (attached && surface.getParent() == null) attached = false;
         surface.updateMotionPreference();
         if (suppressed || !surface.visible(now)) {
             detach();
@@ -540,6 +553,11 @@ final class LiveFeedback {
             } else if (nextCueExpiry != Long.MAX_VALUE) {
                 postInvalidateDelayed(nextCueExpiry - now);
             }
+        }
+
+        @Override protected void onWindowVisibilityChanged(int visibility) {
+            super.onWindowVisibilityChanged(visibility);
+            if (visibility == VISIBLE) invalidate();
         }
 
         private void drawEdge(Canvas canvas, long now, float alpha) {

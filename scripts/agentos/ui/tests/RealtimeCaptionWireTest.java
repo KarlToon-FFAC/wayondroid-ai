@@ -35,6 +35,17 @@ public final class RealtimeCaptionWireTest {
         check(wire.speechOnset("test\n1\n") == -1);
         check(wire.speechOnset("other\n1\nspeech\n") == -1);
         check(wire.speechOnset("test\n1\nspeech\n") == 1);
+        check(wire.boundary("test\n1\nspeech\n").startBytes == -1);
+        RealtimeCaptionWire.Boundary start = wire.boundary("test\n2\nspeech\n1000\n-1\n");
+        check(start.counter == 2 && start.startBytes == 1000 && start.endBytes == -1);
+        RealtimeCaptionWire.Boundary end = wire.boundary("test\n2\nspeech\n1000\n1960\n");
+        check(end.counter == 2 && end.startBytes == start.startBytes && end.endBytes == 1960);
+        check(wire.boundary("stale\n2\nspeech\n1000\n1960\n") == null);
+        check(wire.boundary("test\nv3\n") == null);
+        for (String bad : new String[]{"-1\n-1", "1001\n-1", "1000\n999", "1000\n998",
+                "1000\n-2", "1000\n1001", "10\n9999999999", "bad\n20", "1000\n", "1\n-1\nx"}) {
+            check(wire.boundary("test\n2\nspeech\n" + bad + "\n") == null);
+        }
 
         RealtimeCaptionWire slow = new RealtimeCaptionWire("slow");
         slow.read("slow\nv2\n0\n\n2\n答复\n", events::add);

@@ -23,6 +23,7 @@ type codexEvent struct {
 type codexItem struct {
 	Type       string `json:"type"`
 	ID         string `json:"id"`
+	CallID     string `json:"call_id"`
 	Phase      string `json:"phase"`
 	Text       string `json:"text"`
 	Server     string `json:"server"`

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -56,6 +57,10 @@ func loadTranscript(dir string) (*transcript, error) {
 }
 
 func (chat *transcript) publish(record chatRecord) error {
+	return chat.publishBefore(record, "")
+}
+
+func (chat *transcript) publishBefore(record chatRecord, before string) error {
 	chat.mu.Lock()
 	defer chat.mu.Unlock()
 	record.Text = chatText(record.Text)
@@ -63,20 +68,23 @@ func (chat *transcript) publish(record chatRecord) error {
 		return nil
 	}
 	records := append([]chatRecord(nil), chat.records...)
-	index := len(records)
+	index, insert := len(records), len(records)
 	for i, existing := range records {
 		if record.ID != "" && existing.ID == record.ID {
 			index = i
 			break
 		}
+		if before != "" && existing.ID == before {
+			insert = i
+		}
 	}
 	if index == len(records) {
-		records = append(records, record)
+		records = slices.Insert(records, insert, record)
 	} else {
 		records[index] = record
 	}
 	if len(records) > maxChatRecords {
-		records = records[len(records)-maxChatRecords:]
+		records = trimChatRecords(records)
 	}
 	var data bytes.Buffer
 	for i := len(records) - 1; i >= 0; i-- {
@@ -107,6 +115,26 @@ func (chat *transcript) publish(record chatRecord) error {
 	return nil
 }
 
+// Keep the most recent activity visible, but don't let a single automation
+// with hundreds of tool events evict the whole spoken conversation.
+func trimChatRecords(records []chatRecord) []chatRecord {
+	const recentActivity = 32
+	if len(records) <= maxChatRecords {
+		return records
+	}
+	drop := len(records) - maxChatRecords
+	kept := records[:0]
+	for i, record := range records {
+		dialogue := record.Role == "user" || record.Role == "assistant"
+		if drop > 0 && !dialogue && i < len(records)-recentActivity {
+			drop--
+			continue
+		}
+		kept = append(kept, record)
+	}
+	return kept[drop:]
+}
+
 func (chat *transcript) reset() error {
 	chat.mu.Lock()
 	defer chat.mu.Unlock()
@@ -120,6 +148,9 @@ func (chat *transcript) reset() error {
 		return err
 	}
 	chat.records = nil
+	if err := os.Remove(filepath.Join(chat.dir, ".chat-owner")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	return nil
 }
 

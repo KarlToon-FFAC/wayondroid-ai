@@ -6,6 +6,7 @@ import ai.agentos.console.RealtimeCaptionPriority.Caption;
 
 /** Consumed only by WIRE. File notifications may coalesce several rewrites. */
 final class RealtimeCaptionWire {
+    static final int MAX_OUTPUT = 192 * 1024 * 1024;
     private final String session;
     private Caption user;
     private Caption assistant;
@@ -56,10 +57,33 @@ final class RealtimeCaptionWire {
 
     // Two-line markers from older daemons were driven by asynchronous
     // transcripts, which are not evidence that playback should be flushed.
+    static final class Boundary {
+        final long counter, startBytes, endBytes;
+        Boundary(long counter, long startBytes, long endBytes) {
+            this.counter = counter;
+            this.startBytes = startBytes;
+            this.endBytes = endBytes;
+        }
+    }
+
+    Boundary boundary(String data) {
+        String[] lines = data.split("\\r?\\n", -1);
+        int count = lines.length - (data.endsWith("\n") ? 1 : 0);
+        if ((count != 3 && count != 5) || !session.equals(lines[0]) || !"speech".equals(lines[2])) return null;
+        try {
+            long counter = Long.parseLong(lines[1]);
+            if (counter <= 0) return null;
+            if (count == 3) return new Boundary(counter, -1, -1);
+            long start = Long.parseLong(lines[3]), end = Long.parseLong(lines[4]);
+            // The snapshot is a pair of byte offsets in mono 16-bit rt.out.
+            if (start < 0 || (start & 1) != 0 || start > MAX_OUTPUT
+                    || end != -1 && (end < start || (end & 1) != 0 || end > MAX_OUTPUT)) return null;
+            return new Boundary(counter, start, end);
+        } catch (NumberFormatException ignored) { return null; }
+    }
+
     long speechOnset(String data) {
-        String[] lines = data.trim().split("\\r?\\n", 3);
-        if (lines.length != 3 || !session.equals(lines[0]) || !"speech".equals(lines[2])) return -1;
-        try { return Long.parseLong(lines[1]); }
-        catch (NumberFormatException ignored) { return -1; }
+        Boundary result = boundary(data);
+        return result == null ? -1 : result.counter;
     }
 }

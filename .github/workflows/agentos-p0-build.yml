@@ -83,6 +83,11 @@ jobs:
             tests/RealtimeCaption{Priority,Wire}Test.java
           java -cp "$classes" ai.agentos.console.RealtimeCaptionPriorityTest
           java -cp "$classes" ai.agentos.console.RealtimeCaptionWireTest
+          javac --release 8 -encoding UTF-8 -d "$classes" \
+            src/ai/agentos/console/Realtime{PlaybackBoundary,EchoProcessor}.java \
+            tests/Realtime{PlaybackBoundary,EchoProcessor}Test.java
+          java -ea -cp "$classes" ai.agentos.console.RealtimePlaybackBoundaryTest
+          java -ea -cp "$classes" ai.agentos.console.RealtimeEchoProcessorTest
 
       - name: Set up Go for the AgentOS daemon
         uses: actions/setup-go@v5

@@ -24,6 +24,14 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.util.Date;
+
 /**
  * Unified in-app Settings page inside AgentOS.
  * Consolidates conversation mode, voice & speech broadcast, interface language,
@@ -167,6 +175,7 @@ public final class SettingsActivity extends Activity {
                 }
         );
         if (config.cloudRealtimeVoice) {
+            addCallSummary(voiceCard);
             addDivider(voiceCard);
             addSwitchRow(voiceCard, local("后台唤醒 · 你好多多", "Wake word · 你好多多"),
                     local("开启后持续在内嵌系统本地监听，占用麦克风并显示通知。听到「你好多多」才发起云端通话，通话结束后恢复本地监听。",
@@ -382,6 +391,44 @@ public final class SettingsActivity extends Activity {
         box.setBackground(bg);
         box.setElevation(dp(1));
         return box;
+    }
+
+    // A snapshot on opening Settings. Only render the numeric counters we
+    // understand. No audio, transcript, account data or session IDs here.
+    private void addCallSummary(LinearLayout parent) {
+        File file = new File(getFilesDir(), "rt.timing");
+        if (!Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS)) return;
+        try (InputStream input = Files.newInputStream(file.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            byte[] buffer = new byte[512];
+            int count = input.read(buffer);
+            if (count <= 0) return;
+            String[] lines = new String(buffer, 0, count, StandardCharsets.US_ASCII).split("\n");
+            if (lines.length < 6) return;
+            long start = metric(lines[0], "call_started_ms");
+            long resumed = metric(lines[1], "thread_resumed");
+            long items = metric(lines[2], "history_items");
+            long starts = metric(lines[3], "remote_start_count");
+            long recoveries = metric(lines[4], "ice_recovery_count");
+            String time = android.text.format.DateFormat.format("MM-dd HH:mm", new Date(start)).toString();
+            String title = local("最近通话 · ", "Latest call · ") + time;
+            String history = resumed == 1 ? local("已续接原会话", "Resumed thread")
+                    : items > 0 ? local("已恢复本地对话", "Restored local history") : local("新会话", "New conversation");
+            String line = history + local("，带入 " + items + " 条消息", " · " + items + " prior messages")
+                    + "\n" + local("云端启动 " + starts + " 次 · 网络恢复 " + recoveries + " 次",
+                            "Cloud starts " + starts + " · Network recoveries " + recoveries);
+            TextView summary = label(title + "\n" + line, 12, MUTED, false);
+            summary.setPadding(dp(16), 0, dp(16), dp(12));
+            parent.addView(summary, new LinearLayout.LayoutParams(-1, -2));
+        } catch (IOException | IllegalArgumentException ignored) {
+            // Older daemons do not publish this summary.
+        }
+    }
+
+    private static long metric(String line, String key) {
+        if (!line.startsWith(key + " ")) throw new IllegalArgumentException();
+        long value = Long.parseLong(line.substring(key.length() + 1));
+        if (value < 0) throw new IllegalArgumentException();
+        return value;
     }
 
     private void addDivider(LinearLayout parent) {

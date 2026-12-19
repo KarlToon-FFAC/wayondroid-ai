@@ -53,6 +53,8 @@ final class FloatingSessionControls {
     private String lastReceipt = "";
     private String assistantCaption = "";
     private RealtimeCaptionPriority.Caption lastCloudCaption;
+    private String captionCall;
+    private long gapUntil;
     private long transcriptUntil;
     private long receiptUntil;
     private long assistantUntil;
@@ -124,7 +126,11 @@ final class FloatingSessionControls {
             detach();
             return;
         }
-        if (capsule == null && !attach()) return;
+        if (capsule != null && capsule.getParent() == null) detach();
+        if (capsule == null && !attach()) {
+            main.postDelayed(changed, 1000);
+            return;
+        }
         long now = SystemClock.uptimeMillis();
         boolean pttMode = VoiceSessionService.isPushToTalkMode();
         boolean pttHolding = VoiceSessionService.isPushToTalkHolding();
@@ -152,7 +158,21 @@ final class FloatingSessionControls {
             receiptUntil = nextReceipt.isEmpty() ? 0 : now + RECEIPT_HOLD_MS;
         }
         boolean cloud = VoiceSessionService.isRealtimeActive();
+        String call = VoiceSessionService.currentCallId();
+        if (!java.util.Objects.equals(call, captionCall)) {
+            captionCall = call;
+            gapUntil = cloudCaptionUntil = 0;
+            lastCloudCaption = null;
+        }
         RealtimeCaptionPriority.Caption cloudCaption = VoiceSessionService.realtimeCaption();
+        // The playback start and the next transcript are separate events.
+        // Don't flash the idle label in the small gap between the two.
+        if (cloud && !muted && cloudCaption == null && lastCloudCaption != null && now < cloudCaptionUntil) {
+            if (gapUntil == 0) gapUntil = now + 200;
+            if (now < gapUntil) cloudCaption = lastCloudCaption;
+        } else {
+            gapUntil = 0;
+        }
         if (cloudCaption != lastCloudCaption) {
             lastCloudCaption = cloudCaption;
             cloudCaptionUntil = cloudCaption == null ? 0
@@ -202,6 +222,7 @@ final class FloatingSessionControls {
         long nextExpiry = showCloudCaption ? cloudCaptionUntil : Math.min(
                 Math.min(showTranscript ? transcriptUntil : Long.MAX_VALUE, showReceipt ? receiptUntil : Long.MAX_VALUE),
                 showAssistant ? assistantUntil : Long.MAX_VALUE);
+        if (gapUntil > now) nextExpiry = Math.min(nextExpiry, gapUntil);
         if (nextExpiry != Long.MAX_VALUE) main.postAtTime(changed, nextExpiry);
     }
 

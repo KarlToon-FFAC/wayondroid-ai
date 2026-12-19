@@ -166,6 +166,7 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
     public static boolean isPushToTalkMode() { return running && pushToTalkMode; }
     public static boolean isPushToTalkHolding() { return running && pushToTalkMode && pttHolding; }
     public static boolean isRealtimeActive() { return service != null && service.realtime != null; }
+    static String currentCallId() { return isRealtimeActive() ? service.realtime.callId() : null; }
     static RealtimeCaptionPriority.Caption realtimeCaption() {
         if (service == null || service.realtime == null) return null;
         RealtimeCaptionPriority.Caption caption = service.realtimeCaption;

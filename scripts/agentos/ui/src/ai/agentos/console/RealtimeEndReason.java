@@ -5,6 +5,7 @@ final class RealtimeEndReason {
         String reason;
         switch (code) {
             case "auth": reason = "请先在 AgentOS 中登录 ChatGPT"; break;
+            case "account_changed": return "当前对话属于另一个 ChatGPT 账号，请切回原账号或新建对话。";
             case "busy": reason = "内嵌系统正在处理上一项请求"; break;
             case "daemon_restarted": reason = "内嵌语音服务已重启"; break;
             case "status_lost": reason = "内嵌语音服务连接已断开"; break;
