@@ -53,6 +53,34 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Test realtime caption ordering and playback handoff
+        working-directory: scripts/agentos/ui
+        run: |
+          set -euo pipefail
+          classes="$RUNNER_TEMP/agentos-caption-tests"
+          mkdir -p "$classes"
+          javac --release 8 -encoding UTF-8 -d "$classes" \
+            src/ai/agentos/console/RealtimeCaption{Priority,Wire}.java \
+            tests/RealtimeCaption{Priority,Wire}Test.java
+          java -cp "$classes" ai.agentos.console.RealtimeCaptionPriorityTest
+          java -cp "$classes" ai.agentos.console.RealtimeCaptionWireTest
+
+      - name: Set up Go for the AgentOS daemon
+        uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+          cache-dependency-path: scripts/agentos/daemon/go.sum
+
+      - name: Test realtime audio and build the ARM64 daemon
+        working-directory: scripts/agentos/daemon
+        run: |
+          set -euo pipefail
+          go test -mod=readonly -run '^Test(RT|Realtime|LivePCM|AudioDeadline|Quiet|Leading|Reply|MediaRequiresBothEvents|VoiceWake)' .
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          target="$GITHUB_WORKSPACE/dist/agentosd-linux-arm64"
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -mod=readonly -trimpath -o "$target" .
+          readelf -h "$target" | grep -Eq 'Machine: +AArch64'
+
       - name: Prepare existing Android SDK or install command-line tools
         shell: bash
         run: |
@@ -264,7 +292,7 @@ jobs:
 
           cp "$voice_apk" dist/wayondroid-ai-p0-voice.apk
           cp "$debug_apk" dist/wayondroid-ai-p0-debug.apk
-          (cd dist && sha256sum wayondroid-ai-p0-voice.apk wayondroid-ai-p0-debug.apk AgentOS.apk > SHA256SUMS.txt)
+          test -s dist/agentosd-linux-arm64
           {
             echo "source_commit=$GITHUB_SHA"
             echo "short_commit=$SHORT_SHA"
@@ -277,6 +305,7 @@ jobs:
             echo "voice_application_id=com.hexadecinull.vineos.voice"
             echo "voice_signing_cert_sha256=$VOICE_SIGNING_SHA256"
             echo "agentos_package_id=ai.agentos.console"
+            echo "agentos_daemon=agentosd-linux-arm64"
             echo "agentos_version_code=$VERSION_CODE"
             echo "agentos_version_name=$VERSION_NAME"
             echo "agentos_vosk_bundled=${AGENTOS_VOSK_BUNDLED:-false}"
@@ -307,7 +336,7 @@ jobs:
           (
             cd dist
             shopt -s nullglob
-            sum_files=(wayondroid-ai-p0-voice.apk wayondroid-ai-p0-debug.apk AgentOS.apk)
+            sum_files=(wayondroid-ai-p0-voice.apk wayondroid-ai-p0-debug.apk AgentOS.apk agentosd-linux-arm64)
             if [[ -f AGENTOS_DELTA.json ]]; then
               sum_files+=(AGENTOS_DELTA.json)
             fi
@@ -371,6 +400,7 @@ jobs:
             printf -- '- **VersionCode**: `%s`\n' "$version_code"
             printf -- '- **Commit**: `%s`\n' "$short_commit"
             printf -- '- **Guest AgentOS APK**: `AgentOS.apk` (`ai.agentos.console`, versionCode `%s`, offline Vosk bundled: `%s`, cert SHA-256 `%s`)\n' "$agentos_version_code" "$agentos_vosk_bundled" "$agentos_signing_cert_sha256"
+            printf -- '- **AgentOS daemon** `agentosd-linux-arm64` ships the realtime audio and caption transport. The APK updater does not install it. For an existing instance, deploy both files with `python scripts/agentos/install_console.py -t <transport_id> --daemon agentosd-linux-arm64 --apk AgentOS.apk --no-launch` from this checkout.\n'
             if [[ -s dist/AGENTOS_DELTA_SUMMARY.md ]]; then
               cat dist/AGENTOS_DELTA_SUMMARY.md
             fi
@@ -380,6 +410,7 @@ jobs:
             dist/wayondroid-ai-p0-voice.apk
             dist/wayondroid-ai-p0-debug.apk
             dist/AgentOS.apk
+            dist/agentosd-linux-arm64
             dist/SHA256SUMS.txt
             dist/BUILD_INFO.txt
           )

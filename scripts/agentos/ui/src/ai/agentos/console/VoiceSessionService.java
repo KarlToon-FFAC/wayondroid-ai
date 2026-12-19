@@ -604,7 +604,14 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
     @Override public void onRealtimeCaption(RealtimeAudio audio, long generation,
                                             RealtimeCaptionPriority.Caption caption) {
         if (!currentCaptionGeneration(audio, generation)) return;
-        captionPriority.offer(generation, caption, SystemClock.uptimeMillis());
+        captionPriority.offer(generation, caption, SystemClock.uptimeMillis(),
+                audio.expectsPlayback() && !audio.playingReply());
+        refreshRealtimeCaption();
+    }
+
+    @Override public void onRealtimeReplyStarted(RealtimeAudio audio, long generation) {
+        if (!currentCaptionGeneration(audio, generation)) return;
+        captionPriority.playbackStarted(generation, SystemClock.uptimeMillis());
         refreshRealtimeCaption();
     }
 
@@ -688,11 +695,15 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
     private void startTaskStatusWatch() {
         if (taskStatusObserver != null) return;
         taskStatus = readTaskStatus();
+        // FileObserver callbacks can outlive stopWatching(). Bind them to
+        // this transport rather than looking up the next session's audio.
+        final RealtimeAudio sessionAudio = realtime;
         taskStatusObserver = new FileObserver(getFilesDir().getAbsolutePath(),
                 FileObserver.MOVED_TO | FileObserver.CLOSE_WRITE) {
             @Override public void onEvent(int event, String path) {
                 if ("response".equals(path)) main.post(VoiceSessionService.this::checkTaskStatus);
                 else if ("voice.end".equals(path)) main.post(checkVoiceEnd);
+                else if (sessionAudio != null) sessionAudio.onTransportFile(path);
             }
         };
         taskStatusObserver.startWatching();

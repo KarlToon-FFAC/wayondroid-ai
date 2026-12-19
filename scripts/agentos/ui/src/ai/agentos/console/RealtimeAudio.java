@@ -25,6 +25,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 /** App-private raw PCM transport used only by explicitly enabled live sessions. */
@@ -34,6 +35,7 @@ final class RealtimeAudio {
         void onRealtimeCaption(RealtimeAudio audio, long generation, RealtimeCaptionPriority.Caption caption);
         void onRealtimeCaptionInterrupted(RealtimeAudio audio, long generation);
         void onRealtimeCaptionBoundary(RealtimeAudio audio, long generation);
+        void onRealtimeReplyStarted(RealtimeAudio audio, long generation);
     }
 
     private static final class PlaybackSetting {
@@ -50,6 +52,7 @@ final class RealtimeAudio {
     private static final long STOP_MS = 2_000;
     private static final long SPEAKER_TAIL_MS = 250;
     private static final long BARGE_QUIET_MS = 650;
+    private static final long CONFIRMED_QUIET_MS = 160;
     private static final int AUDIBLE_RMS = 180;
     private static final int MAX_CAPTION_CHARS = 2_048;
     private static final ScheduledExecutorService WIRE = Executors.newSingleThreadScheduledExecutor();
@@ -73,6 +76,7 @@ final class RealtimeAudio {
     private final byte[] playbackBytes = new byte[3840];
     private final RealtimeEchoProcessor echoProcessor = new RealtimeEchoProcessor();
     private final AtomicBoolean bargeRequested = new AtomicBoolean();
+    private final WireWake wake = new WireWake();
     private final AtomicLong captionGeneration = new AtomicLong();
     private volatile boolean prepared;
     private volatile boolean heartbeatPresent;
@@ -102,7 +106,7 @@ final class RealtimeAudio {
     private long lastInterrupt = -1;
     private long heldReplyLastAudio;
     private boolean acknowledgedBarge;
-    private RealtimeCaptionPriority.Caption lastCaption;
+    private final RealtimeCaptionWire captionWire = new RealtimeCaptionWire(id);
 
     static boolean enabled(Context context) {
         return context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).getBoolean("enabled", false);
@@ -267,9 +271,7 @@ final class RealtimeAudio {
             } else {
                 applyPlaybackSetting();
                 if (ready && expectsPlayback()) {
-                    handleLocalBarge(now);
-                    handleServerInterrupt();
-                    if (checkCaption) readCaption();
+                    readReplyEvents(now, checkCaption);
                     if (holdingReply) dropHeldReply(now);
                     else playReply(now);
                 } else if (!ready && now >= deadline) {
@@ -295,7 +297,9 @@ final class RealtimeAudio {
             // can unlink the pathname after opening its own reader.
             Files.deleteIfExists(output.toPath());
             Files.deleteIfExists(audioRequest.toPath());
-            Files.deleteIfExists(captions.toPath());
+            // Advertise paired captions before rt.start. A legacy daemon
+            // simply replaces this file with a single caption.
+            AgentFiles.publish(captions, signal);
             Files.deleteIfExists(interrupt.toPath());
             if (!pcm.createNewFile()) return false;
             try {
@@ -344,32 +348,38 @@ final class RealtimeAudio {
         }
     }
 
+    private void readReplyEvents(long now, boolean checkCaption) throws IOException {
+        handleLocalBarge(now);
+        handleServerInterrupt(now);
+        if (checkCaption) readCaption();
+    }
+
     private void readCaption() {
         long generation = captionGeneration();
         if (!Files.isRegularFile(captions.toPath(), LinkOption.NOFOLLOW_LINKS)) return;
         try {
-            String[] lines = readText(captions, StandardCharsets.UTF_8, MAX_CAPTION_CHARS).split("\\r?\\n", 3);
-            if (lines.length != 3 || !id.equals(lines[0])) return;
-            boolean user = "user".equals(lines[1]);
-            if (!user && !"assistant".equals(lines[1])) return;
-            String text = lines[2].replaceAll("[\\p{Cc}\\s]+", " ").trim();
-            if (text.isEmpty() || lastCaption != null && lastCaption.user == user && lastCaption.text.equals(text)) return;
-            RealtimeCaptionPriority.Caption caption = new RealtimeCaptionPriority.Caption(user, text);
-            lastCaption = caption;
-            if (holdingReply && acknowledgedBarge && !user) holdingReply = false;
-            main.post(() -> listener.onRealtimeCaption(this, generation, caption));
+            captionWire.read(readText(captions, StandardCharsets.UTF_8, MAX_CAPTION_CHARS * 2), caption -> {
+                if (holdingReply && caption.user) acknowledgedBarge = true;
+                if (holdingReply && acknowledgedBarge && !caption.user) holdingReply = false;
+                main.post(() -> listener.onRealtimeCaption(this, generation, caption));
+            });
         } catch (IOException ignored) { }
     }
 
-    private void handleServerInterrupt() throws IOException {
-        long generation = captionGeneration();
+    private void handleServerInterrupt(long now) throws IOException {
         long counter = readInterruptCounter();
         if (counter <= lastInterrupt) return;
         lastInterrupt = counter;
-        if (holdingReply) acknowledgedBarge = true;
-        if (generation != 0) main.post(() -> listener.onRealtimeCaptionBoundary(this, generation));
-        // Drop both the audio already sent to AudioTrack and the PCM backlog.
-        discardPlayback(true);
+        if (!holdingReply) {
+            if (!playingReply()) return;
+            captionGeneration.incrementAndGet();
+            holdingReply = true;
+            heldReplyLastAudio = now;
+            discardPlayback(true);
+        }
+        acknowledgedBarge = true;
+        long generation = captionGeneration();
+        main.post(() -> listener.onRealtimeCaptionBoundary(this, generation));
     }
 
     private void handleLocalBarge(long now) throws IOException {
@@ -396,15 +406,18 @@ final class RealtimeAudio {
                 if (isAudible(playbackBytes, 0, bytes)) heldReplyLastAudio = now;
             }
         }
-        if (now - heldReplyLastAudio >= BARGE_QUIET_MS) holdingReply = false;
+        // After a confirmed onset, release at the first clear break in
+        // the old audio. A fast new reply can precede its transcript.
+        if (now - heldReplyLastAudio >= (acknowledgedBarge ? CONFIRMED_QUIET_MS : BARGE_QUIET_MS)) {
+            holdingReply = false;
+        }
     }
 
     private long readInterruptCounter() {
         if (!Files.isRegularFile(interrupt.toPath(), LinkOption.NOFOLLOW_LINKS)) return -1;
         try {
-            String[] lines = readText(interrupt, StandardCharsets.US_ASCII, 128).trim().split("\\r?\\n", 3);
-            if (lines.length == 2 && id.equals(lines[0])) return Long.parseLong(lines[1]);
-        } catch (IOException | NumberFormatException ignored) {
+            return captionWire.speechOnset(readText(interrupt, StandardCharsets.US_ASCII, 128));
+        } catch (IOException ignored) {
         }
         return -1;
     }
@@ -440,9 +453,48 @@ final class RealtimeAudio {
         }, delay, TimeUnit.MILLISECONDS);
     }
 
-    private void wakeWire() {
+    // Coalesce file bursts and control changes per session. Drain before doing
+    // I/O so a rename during a read schedules another pass over the latest file.
+    static final class WireWake {
+        static final int CONTROL = 1, STATUS = 2, CAPTION = 4;
+        private final AtomicInteger pending = new AtomicInteger();
+
+        static int file(String path) {
+            if ("rt.status".equals(path)) return STATUS;
+            if ("rt.caption".equals(path) || "rt.interrupt".equals(path)) return CAPTION;
+            return 0;
+        }
+
+        boolean enqueue(int flags) {
+            return flags != 0 && pending.getAndUpdate(bits -> bits | flags) == 0;
+        }
+
+        int drain() { return pending.getAndSet(0); }
+    }
+
+    void onTransportFile(String path) {
+        if (started && !stopped) wakeWire(WireWake.file(path));
+    }
+
+    private void wakeWire() { wakeWire(WireWake.CONTROL); }
+
+    private void wakeWire(int flags) {
+        if (!wake.enqueue(flags)) return;
         WIRE.execute(() -> {
+            int changes = wake.drain();
             if (finished) return;
+            if (changes == WireWake.CAPTION && ready && !stopped && requestedPlayback == appliedPlayback) {
+                // Don't move the playback timer or drain PCM on each text delta.
+                // A user transcript may arrive with a server interruption.
+                try {
+                    if (expectsPlayback()) readReplyEvents(SystemClock.elapsedRealtime(), true);
+                    else readCaption();
+                } catch (IOException | RuntimeException failure) {
+                    finish("ERROR", "无法继续 ChatGPT 云端实时语音，请重新开始");
+                }
+                return;
+            }
+            if ((changes & (WireWake.STATUS | WireWake.CAPTION)) != 0) nextStatusRead = 0;
             if (scheduledPoll != null) {
                 scheduledPoll.cancel(false);
                 scheduledPoll = null;
@@ -479,8 +531,19 @@ final class RealtimeAudio {
                 echoProcessor.addPlayback(playbackBytes, playedBytes, written, expectedFirstFrame, pendingFrames > 0);
                 if (isAudible(playbackBytes, playedBytes, written)) {
                     long queueDelay = Math.min(750, (pendingFrames + written / 2) * 1_000 / OUTPUT_RATE);
+                    boolean onset = now >= replyAudibleUntil;
                     replyInterruptibleUntil = Math.max(replyInterruptibleUntil, now + queueDelay + 65);
                     replyAudibleUntil = Math.max(replyAudibleUntil, now + queueDelay + SPEAKER_TAIL_MS);
+                    if (onset) {
+                        long generation = captionGeneration();
+                        PlaybackSetting setting = appliedPlayback;
+                        main.postDelayed(() -> {
+                            if (!stopped && requestedPlayback == setting && generation == captionGeneration()
+                                    && !bargeRequested.get() && !holdingReply) {
+                                listener.onRealtimeReplyStarted(this, generation);
+                            }
+                        }, Math.min(750, pendingFrames * 1_000 / OUTPUT_RATE));
+                    }
                 }
             }
             playedBytes += written;
@@ -567,6 +630,7 @@ final class RealtimeAudio {
         if (prepared && !started) {
             pcm.delete();
             audioRequest.delete();
+            captions.delete();
         }
         if (started && "ERROR".equals(state) && !stopPublished) {
             try { publishStop(); } catch (IOException ignored) { }

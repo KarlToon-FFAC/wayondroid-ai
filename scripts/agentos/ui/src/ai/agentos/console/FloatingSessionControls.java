@@ -172,10 +172,14 @@ final class FloatingSessionControls {
                 ? local("云端连接中", "Connecting")
                 : cloud ? local("云端语音", "Cloud voice")
                 : VoiceSessionService.isHoldToTalk() && RealtimeAudio.enabled(context) ? local("本地收音", "Local voice") : "";
-        if (!mode.isEmpty()) line = line.isEmpty() ? mode : mode + " · " + line;
+        if (!mode.isEmpty() && !showCloudCaption) line = line.isEmpty() ? mode : mode + " · " + line;
         boolean showCaption = !line.isEmpty();
         caption.setVisibility(showCaption ? View.VISIBLE : View.GONE);
         if (showCaption) {
+            // Repeated streaming deltas restart a marquee at the oldest words.
+            // Keep the newest text visible and the full caption accessible.
+            TextUtils.TruncateAt overflow = showCloudCaption ? TextUtils.TruncateAt.START : TextUtils.TruncateAt.MARQUEE;
+            if (caption.getEllipsize() != overflow) caption.setEllipsize(overflow);
             setText(caption, line);
             boolean userCaption = showCloudCaption ? cloudCaption.user : showTranscript || showReceipt;
             caption.setTextColor(userCaption ? SOFT_AMBER : ASSISTANT_BLUE);

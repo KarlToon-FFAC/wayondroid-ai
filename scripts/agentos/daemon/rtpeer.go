@@ -345,42 +345,31 @@ func activePCMFrame(frame []byte) bool {
 	return false
 }
 
-// Speech recorded while the network connects must stay intact, but trailing
-// silence should not keep every later interruption seconds behind the mic.
-// Only skip complete quiet frames that are already buffered on disk.
-func shortenQuietBacklog(f *os.File) {
-	pos, err := f.Seek(0, io.SeekCurrent)
-	if err != nil {
-		return
-	}
-	info, err := f.Stat()
-	if err != nil || info.Size()-pos < 10*inputBytesPerFrame {
-		return
-	}
-	var block [50 * inputBytesPerFrame]byte
-	n, _ := f.ReadAt(block[:], pos)
-	quiet := 0
-	for quiet+inputBytesPerFrame <= n && !activePCMFrame(block[quiet:quiet+inputBytesPerFrame]) {
-		quiet += inputBytesPerFrame
-	}
-	// Keep 120 ms of pre-roll even if the next sample is a consonant.
-	if quiet > 6*inputBytesPerFrame {
-		_, _ = f.Seek(pos+int64(quiet-6*inputBytesPerFrame), io.SeekStart)
-	}
-}
-
 func sendPCMU(ctx context.Context, input io.Reader, track *webrtc.TrackLocalStaticSample, onFailure func(string)) {
-	file, ok := input.(*os.File)
-	if ok {
+	var live *livePCM
+	if file, ok := input.(*os.File); ok {
 		trimConnectionSilence(file)
+		pos, err := file.Seek(0, io.SeekCurrent)
+		if err != nil {
+			onFailure("failed")
+			return
+		}
+		live = &livePCM{file: file, pos: pos}
 	}
-	quietFrames := 0
 	pcmBytes := make([]byte, inputBytesPerFrame)
 	pcmu := make([]byte, pcmuSamplesPerFrame)
 	nextSend := time.Now()
-	firstPacket := true
-	for {
-		n, err := io.ReadFull(input, pcmBytes)
+	firstPacket, firstVoice := true, true
+	// Read at the send deadline. Reading immediately after sending the
+	// previous packet injects silence when the recorder is still writing.
+	for waitUntil(ctx, nextSend) {
+		var n int
+		var err error
+		if live != nil {
+			n, err = live.readFrame(ctx, pcmBytes)
+		} else {
+			n, err = io.ReadFull(input, pcmBytes)
+		}
 		if err != nil && err != io.ErrUnexpectedEOF && err != io.EOF {
 			if ctx.Err() == nil {
 				onFailure("failed")
@@ -389,26 +378,15 @@ func sendPCMU(ctx context.Context, input io.Reader, track *webrtc.TrackLocalStat
 		}
 		// The microphone PCM file may be tailed while another process appends
 		// samples. A temporary EOF is silence, not end-of-session.
-		if err == io.EOF && n == 0 {
-			clear(pcmBytes)
-		}
 		if n < len(pcmBytes) {
 			clear(pcmBytes[n:])
-		}
-		if ok && n == len(pcmBytes) && !activePCMFrame(pcmBytes) {
-			quietFrames++
-			if quietFrames >= 20 && quietFrames%5 == 0 {
-				shortenQuietBacklog(file)
-			}
-		} else {
-			quietFrames = 0
 		}
 		for i := range pcmu {
 			a := int16(binary.LittleEndian.Uint16(pcmBytes[i*4 : i*4+2]))
 			b := int16(binary.LittleEndian.Uint16(pcmBytes[i*4+2 : i*4+4]))
 			pcmu[i] = linearToMuLaw((int32(a) + int32(b)) / 2)
 		}
-		if !waitUntil(ctx, nextSend) {
+		if ctx.Err() != nil {
 			return
 		}
 		if writeErr := track.WriteSample(media.Sample{Data: pcmu, Duration: audioFrameDuration}); writeErr != nil {
@@ -421,10 +399,11 @@ func sendPCMU(ctx context.Context, input io.Reader, track *webrtc.TrackLocalStat
 			recordRTStage(ctx, "first_input_packet")
 			firstPacket = false
 		}
-		nextSend = nextSend.Add(audioFrameDuration)
-		if nextSend.Before(time.Now()) {
-			nextSend = time.Now()
+		if firstVoice && activePCMFrame(pcmBytes) {
+			recordRTStage(ctx, "first_voiced_packet")
+			firstVoice = false
 		}
+		nextSend = nextAudioDeadline(nextSend, time.Now())
 	}
 }
 
@@ -442,7 +421,12 @@ func receivePCMU(ctx context.Context, track *webrtc.TrackRemote, output io.Write
 		if len(packet.Payload) == 0 {
 			continue
 		}
-		buf := pcmBytes[:len(packet.Payload)*3*2]
+		size := len(packet.Payload) * 3 * 2
+		if size > len(pcmBytes) {
+			// The negotiated codec doesn't require a 20 ms receive packet.
+			pcmBytes = make([]byte, size)
+		}
+		buf := pcmBytes[:size]
 		for i, encoded := range packet.Payload {
 			sample := muLawToLinear(encoded)
 			delta := int32(sample) - int32(previous)

@@ -22,22 +22,13 @@ func TestReplyToggle(t *testing.T) {
 }
 
 func TestQuietBacklogPreservesNextWord(t *testing.T) {
-	f, err := os.CreateTemp(t.TempDir(), "speech")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
 	data := make([]byte, 40*inputBytesPerFrame)
 	for i := 0; i < 32; i++ {
 		data[30*inputBytesPerFrame+i] = 90
 	}
-	if _, err = f.Write(data); err != nil {
-		t.Fatal(err)
-	}
-	f.Seek(0, io.SeekStart)
-	shortenQuietBacklog(f)
-	shortenQuietBacklog(f)
-	if pos, _ := f.Seek(0, io.SeekCurrent); pos != 24*inputBytesPerFrame {
+	pos := quietBytesToSkip(data)
+	pos += quietBytesToSkip(data[pos:])
+	if pos != 24*inputBytesPerFrame {
 		t.Fatal(pos)
 	}
 }

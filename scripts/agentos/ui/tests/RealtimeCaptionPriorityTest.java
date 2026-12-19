@@ -3,13 +3,136 @@ package ai.agentos.console;
 /** Standalone JVM tests for cloud caption ordering. */
 public final class RealtimeCaptionPriorityTest {
     public static void main(String[] args) {
+        keepsPendingReplyWhenFinalFollowsFirstAssistantDelta();
+        ignoresLateFinalEvenIfTheMainThreadWasBusy();
+        separatesRepeatedTurnsAndRetiresOlderReplies();
+        handlesLegacyCumulativeRevisionsWithoutHidingNewSpeech();
+        retainsQueuedReplyAfterAnInterruptedUserFinal();
+        newUserSupersedesThePendingAnswer();
         clearsImmediatelyAndRejectsQueuedOldGeneration();
         preservesUserAgainstLateAssistantDeltas();
         recognizesShortChinesePrefixes();
         recoversAfterFalseBarge();
         acceptsFreshReplyWhenUserFileWasOverwritten();
         newInterruptionCancelsPendingReply();
-        System.out.println("PASS: six realtime caption priority scenarios");
+        matchesPlaybackInEitherOrder();
+        boundsPlaybackWaitAndRejectsStaleOnset();
+        System.out.println("PASS: fourteen realtime caption priority scenarios");
+    }
+
+    private static void matchesPlaybackInEitherOrder() {
+        RealtimeCaptionPriority state = new RealtimeCaptionPriority();
+        state.offer(0, user("先看这里", 1), 0);
+        state.offer(0, assistant("我来", 2), 700, true);
+        state.offer(0, assistant("我来看一下", 2), 720, true);
+        expect(state, "先看这里");
+        state.playbackStarted(0, 760);
+        expect(state, "我来看一下");
+        state.offer(0, user("下一项", 3), 2200);
+        state.playbackStarted(0, 2240);
+        expect(state, null);
+        state.offer(0, user("下一项。", 3), 2250);
+        expect(state, null);
+        state.offer(0, assistant("好的", 4), 2260);
+        expect(state, "好的");
+    }
+
+    private static void boundsPlaybackWaitAndRejectsStaleOnset() {
+        RealtimeCaptionPriority state = new RealtimeCaptionPriority();
+        state.offer(0, user("问题", 1), 0);
+        state.offer(0, assistant("只有字幕", 2), 700, true);
+        state.offer(0, assistant("只有字幕。", 2), 920, true);
+        state.advance(940);
+        expect(state, "只有字幕。");
+        state.interrupt(1, 950);
+        state.offer(1, user("先停", 3), 960);
+        state.playbackStarted(0, 980);
+        expect(state, "先停");
+    }
+
+    private static void keepsPendingReplyWhenFinalFollowsFirstAssistantDelta() {
+        RealtimeCaptionPriority state = new RealtimeCaptionPriority();
+        state.offer(0, user("帮我打开", 7), 10);
+        state.offer(0, assistant("好的", 8), 40);
+        expect(state, "帮我打开");
+        long handoff = state.nextUpdateAt();
+        if (handoff <= 40 || handoff > 310) throw new AssertionError("Unexpected normal handoff time");
+        state.offer(0, user("帮我打开应用宝。", 7), 80);
+        state.offer(0, assistant("好的，我来打开。", 8), 90);
+        state.offer(0, user("帮我打开应用宝！", 7), handoff - 1);
+        expect(state, "帮我打开应用宝！");
+        if (state.nextUpdateAt() != handoff) throw new AssertionError("Final postponed the reply");
+        state.advance(handoff);
+        expect(state, "好的，我来打开。");
+        if (state.nextUpdateAt() != Long.MAX_VALUE) throw new AssertionError("Timer still active");
+    }
+
+    private static void ignoresLateFinalEvenIfTheMainThreadWasBusy() {
+        RealtimeCaptionPriority state = new RealtimeCaptionPriority();
+        state.offer(0, user("查一下", 9), 0);
+        state.offer(0, assistant("今天晴。", 10), 20);
+        // Handler has not delivered its timer yet, but the user grace period has elapsed.
+        state.offer(0, user("今天的天气怎么样？", 9), 500);
+        expect(state, "今天晴。");
+        state.offer(0, user("这句识别结果又被修正了。", 9), 8000);
+        expect(state, "今天晴。");
+        state.offer(0, assistant("今天晴，气温二十度。", 10), 8010);
+        expect(state, "今天晴，气温二十度。");
+    }
+
+    private static void separatesRepeatedTurnsAndRetiresOlderReplies() {
+        RealtimeCaptionPriority state = new RealtimeCaptionPriority();
+        state.offer(0, user("再试一次", 1), 0);
+        state.offer(0, assistant("好的，我来试试", 9), 800);
+        expect(state, "好的，我来试试"); // no extra delay after a natural pause
+        state.offer(0, user("再试一次", 10), 900);
+        state.offer(0, user("旧的结果", 1), 910);
+        state.offer(0, assistant("不相似的旧终稿", 9), 950);
+        state.advance(1300);
+        expect(state, "再试一次");
+        state.offer(0, assistant("好的，我来试试", 11), 1310);
+        state.offer(0, assistant("上次的终稿", 9), 1320);
+        expect(state, "好的，我来试试");
+    }
+
+    private static void handlesLegacyCumulativeRevisionsWithoutHidingNewSpeech() {
+        RealtimeCaptionPriority state = new RealtimeCaptionPriority();
+        state.offer(0, user("你好，帮我"), 0);
+        state.offer(0, assistant("请讲"), 100);
+        state.advance(300);
+        state.offer(0, user("你好帮我查下天气。"), 350);
+        expect(state, "请讲");
+        state.offer(0, user("改成看电影"), 380);
+        expect(state, "改成看电影");
+        state.offer(0, assistant("要看哪一部？"), 800);
+        state.offer(0, user("改成看电影"), 3000);
+        expect(state, "改成看电影");
+    }
+
+    private static void retainsQueuedReplyAfterAnInterruptedUserFinal() {
+        RealtimeCaptionPriority state = new RealtimeCaptionPriority();
+        state.offer(0, assistant("上一句", 1), 0);
+        state.interrupt(1, 30);
+        state.offer(1, user("停一下", 2), 40);
+        state.offer(1, assistant("好的", 3), 80);
+        state.offer(1, user("停一下。", 2), 100);
+        state.offer(1, assistant("上一句的迟到更新", 1), 130);
+        expect(state, "停一下。");
+        state.advance(40 + RealtimeCaptionPriority.USER_PRIORITY_MS);
+        expect(state, "好的");
+    }
+
+    private static void newUserSupersedesThePendingAnswer() {
+        RealtimeCaptionPriority state = new RealtimeCaptionPriority();
+        state.offer(0, user("天气如何？", 1), 0);
+        state.offer(0, assistant("天气晴", 2), 50);
+        state.offer(0, user("换个问题", 3), 100);
+        if (state.nextUpdateAt() != Long.MAX_VALUE) throw new AssertionError("Old reply still queued");
+        state.offer(0, assistant("天气晴朗。", 2), 125);
+        state.advance(500);
+        expect(state, "换个问题");
+        state.offer(0, assistant("好的", 4), 600);
+        expect(state, "好的");
     }
 
     private static void clearsImmediatelyAndRejectsQueuedOldGeneration() {
@@ -110,6 +233,14 @@ public final class RealtimeCaptionPriorityTest {
 
     private static RealtimeCaptionPriority.Caption assistant(String text) {
         return new RealtimeCaptionPriority.Caption(false, text);
+    }
+
+    private static RealtimeCaptionPriority.Caption user(String text, long utterance) {
+        return new RealtimeCaptionPriority.Caption(true, text, utterance);
+    }
+
+    private static RealtimeCaptionPriority.Caption assistant(String text, long utterance) {
+        return new RealtimeCaptionPriority.Caption(false, text, utterance);
     }
 
     private static void expect(RealtimeCaptionPriority state, String text) {

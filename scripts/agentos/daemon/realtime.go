@@ -7,7 +7,6 @@ import (
 	"os"
 	"strings"
 	"time"
-	"unicode/utf8"
 )
 
 const (
@@ -56,6 +55,32 @@ func realtimeToolPulse(method, itemType string) bool {
 	}
 }
 
+func recordRTTranscript(ctx context.Context, role string, done, hasText bool) {
+	if !done && !hasText {
+		return
+	}
+	switch role {
+	case "user":
+		if hasText {
+			recordRTStage(ctx, "first_user_transcript")
+		}
+		if done {
+			recordRTPoint(ctx, rtUserDone)
+		} else {
+			recordRTPoint(ctx, rtUserDelta)
+		}
+	case "assistant":
+		if hasText {
+			recordRTStage(ctx, "first_assistant_transcript")
+		}
+		if done {
+			recordRTPoint(ctx, rtAssistantDone)
+		} else {
+			recordRTPoint(ctx, rtAssistantDelta)
+		}
+	}
+}
+
 func runRealtimeCodex(ctx context.Context, awaitPeer func() (realtimePeer, error), chat *transcript, models modelState) (sessionErr error) {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -67,7 +92,7 @@ func runRealtimeCodex(ctx context.Context, awaitPeer func() (realtimePeer, error
 		return err
 	}
 
-	isolated := chat.dir == guestRoot+"/rtcheck"
+	isolated := chat.dir == guestRoot+"/rtcheck" || strings.HasPrefix(chat.dir, guestRoot+"/rtcheck/")
 	savedThread := chat.threadID()
 	if isolated {
 		savedThread = ""
@@ -131,8 +156,6 @@ func runRealtimeCodex(ctx context.Context, awaitPeer func() (realtimePeer, error
 	var responseSDP string
 	var events *codexEvents
 	var usage turnContextUsage
-	captions := make(map[string]string, 2)
-	var speech rtSpeakerState
 	defer func() {
 		if events != nil {
 			events.finish(ctx.Err() != nil || sessionErr == nil, sessionErr)
@@ -191,6 +214,19 @@ func runRealtimeCodex(ctx context.Context, awaitPeer func() (realtimePeer, error
 				traceRealtimePacket(chat.dir, packet.Method, note)
 			}
 			if realtimeToolPulse(packet.Method, note.Item.Type) {
+				switch packet.Method {
+				case "thread/realtime/itemAdded":
+					switch note.Item.Type {
+					case "handoff_request":
+						recordRTPoint(ctx, rtHandoffRequest)
+					case "function_call":
+						recordRTPoint(ctx, rtFunctionCall)
+					}
+				case "item/started":
+					if activeTurn != "" && note.TurnID == activeTurn {
+						recordRTPoint(ctx, rtToolStarted)
+					}
+				}
 				publishRealtimeWork(chat.dir, workSession, activeTurn != "")
 			}
 			switch packet.Method {
@@ -216,26 +252,19 @@ func runRealtimeCodex(ctx context.Context, awaitPeer func() (realtimePeer, error
 				}
 				return nil
 			case "thread/realtime/transcript/delta", "thread/realtime/transcript/done":
-				if note.Delta != "" || note.Text != "" {
-					switch note.Role {
-					case "user":
-						recordRTStage(ctx, "first_user_transcript")
-					case "assistant":
-						recordRTStage(ctx, "first_assistant_transcript")
-					}
-				}
-				speech.update(chat.dir, note.Role, note.Delta+note.Text)
+				recordRTTranscript(ctx, note.Role, packet.Method == "thread/realtime/transcript/done", note.Delta != "" || note.Text != "")
 				if isolated && packet.Method == "thread/realtime/transcript/done" && note.Role == "assistant" {
 					if observe, ok := ctx.Value(fixtureTranscriptKey{}).(func(string)); ok {
 						observe(note.Text)
 					}
 				}
-				publishRealtimeTranscript(chat.dir, captions, packet.Method, note)
+				peer.captions.update(note, packet.Method == "thread/realtime/transcript/done")
 			case "turn/started":
 				if note.Turn.ID == "" || note.Turn.ID == activeTurn {
 					continue
 				}
 				recordRTStage(ctx, "first_turn_started")
+				recordRTPoint(ctx, rtTurnStarted)
 				if events != nil {
 					events.finish(true, nil)
 				}
@@ -272,32 +301,6 @@ func runRealtimeCodex(ctx context.Context, awaitPeer func() (realtimePeer, error
 			}
 		}
 	}
-}
-
-func publishRealtimeTranscript(dir string, captions map[string]string, method string, note realtimeNotification) {
-	if note.Role != "user" && note.Role != "assistant" {
-		return
-	}
-	if method == "thread/realtime/transcript/done" {
-		if strings.TrimSpace(note.Text) != "" {
-			publishRTCaption(dir, note.Role, note.Text)
-		}
-		delete(captions, note.Role)
-		return
-	}
-	if note.Delta == "" {
-		return
-	}
-	caption := captions[note.Role] + note.Delta
-	if len(caption) > maxChatText {
-		start := len(caption) - maxChatText
-		for !utf8.RuneStart(caption[start]) {
-			start++
-		}
-		caption = caption[start:]
-	}
-	captions[note.Role] = caption
-	publishRTCaption(dir, note.Role, caption)
 }
 
 func setupRealtimeThread(ctx context.Context, rpc steeringRPC, savedThread string, models modelState, isolated bool) (steeringThread, error) {
