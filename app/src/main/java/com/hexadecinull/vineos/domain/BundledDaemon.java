@@ -33,8 +33,13 @@ final class BundledDaemon {
     }
 
     static boolean upgrade(File instance, InputStream signedAsset) throws IOException {
+        return upgrade(instance, "agentosd", signedAsset);
+    }
+
+    static boolean upgrade(File instance, String program, InputStream signedAsset) throws IOException {
+        if (!"agentosd".equals(program) && !"agentos-mcp".equals(program)) throw new IOException("Unknown runtime");
         Path dir = instance.toPath().toAbsolutePath().normalize().resolve("rootless/data/local/tmp/agentos");
-        Path live = dir.resolve("agentosd");
+        Path live = dir.resolve(program);
         if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS) || !dir.toRealPath().equals(dir)
                 || !Files.isRegularFile(dir.resolve("start.sh"), LinkOption.NOFOLLOW_LINKS)
                 || !arm64(live)) return false;
@@ -48,7 +53,7 @@ final class BundledDaemon {
             try {
                 Files.copy(live, backup, StandardCopyOption.REPLACE_EXISTING);
                 if (!backup.toFile().setExecutable(true, true)) throw new IOException("Cannot back up daemon");
-                Files.move(backup, dir.resolve("agentosd.previous"), StandardCopyOption.ATOMIC_MOVE,
+                Files.move(backup, dir.resolve(program + ".previous"), StandardCopyOption.ATOMIC_MOVE,
                         StandardCopyOption.REPLACE_EXISTING);
             } finally { Files.deleteIfExists(backup); }
             Files.move(staged, live, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);

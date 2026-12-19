@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/xml"
 	"fmt"
-	"image/png"
 	"io"
 	"os"
 	"os/exec"
@@ -26,6 +25,7 @@ const (
 )
 
 type guest struct {
+	frame         *screenFrame
 	directory     string
 	a11yDirectory string
 	run           func(context.Context, int, string, ...string) ([]byte, error)
@@ -74,17 +74,23 @@ func (g guest) callWithText(ctx context.Context, name string, args map[string]in
 	defer cancel()
 	switch name {
 	case "screenshot":
-		data, err := g.run(ctx, maxPNG, "screencap", "-p")
+		data, frame, err := g.capture(ctx)
 		if err != nil {
 			return content{}, err
 		}
-		if _, err := png.DecodeConfig(bytes.NewReader(data)); err != nil {
-			return content{}, fmt.Errorf("screencap returned invalid PNG: %w", err)
+		if g.frame != nil {
+			*g.frame = frame
 		}
 		return content{Type: "image", MIMEType: "image/png", Data: base64.StdEncoding.EncodeToString(data)}, nil
-	case "tap":
-		return g.input(ctx, "tap", args["x"], args["y"])
-	case "swipe":
+	case "tap", "swipe":
+		mapped, err := g.screenActions(name, parsedArguments{numbers: args})
+		if err != nil {
+			return content{}, err
+		}
+		args = mapped.numbers
+		if name == "tap" {
+			return g.input(ctx, "tap", args["x"], args["y"])
+		}
 		duration := args["duration_ms"]
 		if duration == 0 {
 			duration = 300
@@ -95,7 +101,11 @@ func (g guest) callWithText(ctx context.Context, name string, args map[string]in
 	case "input_text":
 		return g.inputText(ctx, text)
 	case "ui_dump":
-		return g.dumpUI(ctx)
+		tree, err := g.dumpUI(ctx)
+		if err != nil || g.frame == nil {
+			return tree, err
+		}
+		return g.mapUI(tree)
 	default:
 		return content{}, fmt.Errorf("unknown tool %q", name)
 	}

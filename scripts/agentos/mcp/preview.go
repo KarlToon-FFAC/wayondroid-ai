@@ -1,0 +1,209 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"image"
+	"image/png"
+	"math"
+)
+
+const (
+	previewMaxEdge   = 1024
+	previewMaxPixels = 600_000
+	captureMaxEdge   = 8192
+	captureMaxPixels = 16 * 1024 * 1024
+)
+
+func previewSize(source image.Point) image.Point {
+	if source.X <= 0 || source.Y <= 0 {
+		return image.Point{}
+	}
+	long, short := max(source.X, source.Y), min(source.X, source.Y)
+	aspect := float64(short) / float64(long)
+	edge := min(long, previewMaxEdge)
+	side := max(1, int(math.Round(float64(edge)*aspect)))
+	if edge*side > previewMaxPixels {
+		edge = min(edge, int(math.Sqrt(previewMaxPixels/aspect)))
+		side = max(1, int(float64(edge)*aspect))
+	}
+	if source.X >= source.Y {
+		return image.Pt(edge, side)
+	}
+	return image.Pt(side, edge)
+}
+
+// previewPNG returns the PNG, its source rectangle, and its output and capture sizes.
+// A zero rectangle requests the entire capture.
+func previewPNG(ctx context.Context, data []byte, crop image.Rectangle, native bool) ([]byte, image.Rectangle, image.Point, image.Point, error) {
+	var emptyRect image.Rectangle
+	var emptySize image.Point
+	if err := ctx.Err(); err != nil {
+		return nil, emptyRect, emptySize, emptySize, err
+	}
+	input := &previewReader{Reader: bytes.NewReader(data), ctx: ctx}
+	config, err := png.DecodeConfig(input)
+	if err != nil {
+		return nil, emptyRect, emptySize, emptySize, fmt.Errorf("invalid screenshot PNG: %w", err)
+	}
+	if config.Width <= 0 || config.Height <= 0 || config.Width > captureMaxEdge || config.Height > captureMaxEdge ||
+		config.Width*config.Height > captureMaxPixels {
+		return nil, emptyRect, emptySize, emptySize, fmt.Errorf("screenshot dimensions %dx%d exceed capture limits", config.Width, config.Height)
+	}
+	captureSize := image.Pt(config.Width, config.Height)
+	bounds := image.Rectangle{Max: captureSize}
+	if crop == emptyRect {
+		crop = bounds
+	}
+	if crop.Empty() || !crop.In(bounds) {
+		return nil, emptyRect, emptySize, emptySize, fmt.Errorf("screenshot crop %v is outside capture bounds %v", crop, bounds)
+	}
+	size := crop.Size()
+	if !native {
+		size = previewSize(size)
+	}
+	input.Reset(data)
+	decoded, err := png.Decode(input)
+	if err != nil {
+		return nil, emptyRect, emptySize, emptySize, fmt.Errorf("invalid screenshot PNG: %w", err)
+	}
+	if input.Len() != 0 {
+		return nil, emptyRect, emptySize, emptySize, fmt.Errorf("invalid screenshot PNG: data after IEND")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, emptyRect, emptySize, emptySize, err
+	}
+	if size == captureSize && crop == bounds {
+		return data, crop, size, captureSize, nil
+	}
+	if size == crop.Size() {
+		decoded = decoded.(interface {
+			SubImage(image.Rectangle) image.Image
+		}).SubImage(crop)
+	} else {
+		decoded, err = scalePreview(ctx, decoded.(image.RGBA64Image), crop, size)
+		if err != nil {
+			return nil, emptyRect, emptySize, emptySize, err
+		}
+	}
+	output := &previewWriter{ctx: ctx}
+	encoder := png.Encoder{CompressionLevel: png.BestSpeed}
+	if err := encoder.Encode(output, decoded); err != nil {
+		return nil, emptyRect, emptySize, emptySize, fmt.Errorf("encode screenshot preview: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, emptyRect, emptySize, emptySize, err
+	}
+	return output.Bytes(), crop, size, captureSize, nil
+}
+
+type previewReader struct {
+	*bytes.Reader
+	ctx context.Context
+}
+
+func (r *previewReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.Reader.Read(p)
+}
+
+type previewWriter struct {
+	bytes.Buffer
+	ctx context.Context
+}
+
+func (w *previewWriter) Write(p []byte) (int, error) {
+	if err := w.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return w.Buffer.Write(p)
+}
+
+type previewSpan struct {
+	start, end  int
+	first, last int
+}
+
+// previewSpans represents source and destination edges in a shared integer
+// coordinate system, so each weight is an exact length of source-pixel coverage.
+func previewSpans(source, destination int) []previewSpan {
+	spans := make([]previewSpan, destination)
+	for i := range spans {
+		left, right := i*source, (i+1)*source
+		start, end := left/destination, (right-1)/destination
+		spans[i] = previewSpan{start, end, min(right, (start+1)*destination) - left, right - end*destination}
+	}
+	return spans
+}
+
+func (span previewSpan) weight(index, step int) uint64 {
+	if index == span.start {
+		return uint64(span.first)
+	}
+	if index == span.end {
+		return uint64(span.last)
+	}
+	return uint64(step)
+}
+
+type previewSum struct {
+	r, g, b, a uint64
+}
+
+func scalePreview(ctx context.Context, source image.RGBA64Image, crop image.Rectangle, size image.Point) (*image.NRGBA, error) {
+	dst := image.NewNRGBA(image.Rectangle{Max: size})
+	horizontal := previewSpans(crop.Dx(), size.X)
+	vertical := previewSpans(crop.Dy(), size.Y)
+	row := make([]previewSum, size.X)
+	sums := make([]previewSum, size.X)
+	lastRow := -1
+	// Each destination pixel covers crop.Dx()*crop.Dy() units in the
+	// integer coordinate system used by the horizontal and vertical spans.
+	fullAlpha := uint64(crop.Dx()) * uint64(crop.Dy()) * 65535
+	for y, rows := range vertical {
+		clear(sums)
+		for sy := rows.start; sy <= rows.end; sy++ {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if sy != lastRow {
+				for x, cols := range horizontal {
+					var value previewSum
+					for sx := cols.start; sx <= cols.end; sx++ {
+						weight := cols.weight(sx, size.X)
+						pixel := source.RGBA64At(crop.Min.X+sx, crop.Min.Y+sy)
+						value.r += uint64(pixel.R) * weight
+						value.g += uint64(pixel.G) * weight
+						value.b += uint64(pixel.B) * weight
+						value.a += uint64(pixel.A) * weight
+					}
+					row[x] = value
+				}
+				lastRow = sy
+			}
+			weight := rows.weight(sy, size.Y)
+			for x, value := range row {
+				sums[x].r += value.r * weight
+				sums[x].g += value.g * weight
+				sums[x].b += value.b * weight
+				sums[x].a += value.a * weight
+			}
+		}
+		for x, value := range sums {
+			index := y*dst.Stride + 4*x
+			if value.a == 0 {
+				continue
+			}
+			pixel := dst.Pix[index : index+4 : index+4]
+			// Average in premultiplied form, then convert to straight alpha for PNG.
+			pixel[0] = uint8((value.r*255 + value.a/2) / value.a)
+			pixel[1] = uint8((value.g*255 + value.a/2) / value.a)
+			pixel[2] = uint8((value.b*255 + value.a/2) / value.a)
+			pixel[3] = uint8((value.a*255 + fullAlpha/2) / fullAlpha)
+		}
+	}
+	return dst, nil
+}

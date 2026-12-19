@@ -62,6 +62,7 @@ func main() {
 }
 
 func serve(ctx context.Context, in io.Reader, out io.Writer, guest guest) error {
+	guest.frame = &screenFrame{}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	pending := newPendingRequests()

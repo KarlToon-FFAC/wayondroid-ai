@@ -82,11 +82,7 @@ func parseScript(args parsedArguments) ([]scriptStep, error) {
 }
 
 func (g guest) runScript(ctx context.Context, args parsedArguments) (content, error) {
-	plan, err := parseScript(args)
-	if err != nil {
-		return content{}, err
-	}
-	if err = g.check(ctx); err != nil {
+	if err := g.check(ctx); err != nil {
 		return content{}, err
 	}
 	lock, err := g.actionLock()
@@ -94,6 +90,14 @@ func (g guest) runScript(ctx context.Context, args parsedArguments) (content, er
 		return content{}, err
 	}
 	defer lock.Close()
+	args, err = g.screenActions("run_ui_script", args)
+	if err != nil {
+		return content{}, err
+	}
+	plan, err := parseScript(args)
+	if err != nil {
+		return content{}, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, scriptMaxDuration)
 	defer cancel()
 	id, err := requestID()
@@ -114,6 +118,9 @@ func (g guest) runScript(ctx context.Context, args parsedArguments) (content, er
 			continue
 		}
 		if err = g.checkApprovalPending(); err != nil {
+			return content{}, err
+		}
+		if err = g.checkFrame(); err != nil {
 			return content{}, err
 		}
 		command := strings.Join([]string{"script", id, step.command}, " ")

@@ -107,10 +107,6 @@ func (g guest) annotate(ctx context.Context, args parsedArguments) (content, err
 	if err != nil {
 		return content{}, err
 	}
-	data, err := annotationData(id, args)
-	if err != nil {
-		return content{}, err
-	}
 	if err = g.check(ctx); err != nil {
 		return content{}, err
 	}
@@ -119,6 +115,16 @@ func (g guest) annotate(ctx context.Context, args parsedArguments) (content, err
 		return content{}, err
 	}
 	defer lock.Close()
+	if !bytes.Equal(bytes.TrimSpace(args.list), []byte("[]")) {
+		args, err = g.screenActions("annotate_screen", args)
+		if err != nil {
+			return content{}, err
+		}
+	}
+	data, err := annotationData(id, args)
+	if err != nil {
+		return content{}, err
+	}
 	if err = g.checkApprovalPending(); err != nil {
 		return content{}, err
 	}

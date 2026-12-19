@@ -46,10 +46,14 @@ public final class GuestAccessibilityService extends AccessibilityService {
     private static final long GESTURE_CALLBACK_GRACE_MS = 2_000;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable poll = this::poll;
+    private final DisplayMetrics displayMetrics = new DisplayMetrics();
     private File request;
     private File claimed;
     private File response;
     private File marker;
+    private File displaySize;
+    private int publishedWidth;
+    private int publishedHeight;
     private static volatile boolean serviceConnected;
     private boolean connected;
     private PendingGesture pendingGesture;
@@ -67,10 +71,14 @@ public final class GuestAccessibilityService extends AccessibilityService {
         claimed = new File(getFilesDir(), "a11y.inflight");
         response = new File(getFilesDir(), "a11y.response");
         marker = new File(getFilesDir(), "a11y.enabled");
+        displaySize = new File(getFilesDir(), "display.size");
+        publishedWidth = 0;
+        publishedHeight = 0;
         connected = false;
         if (pendingGesture != null) pendingGesture.finish(false, "Accessibility service reconnected");
         connected = true;
         serviceConnected = true;
+        publishDisplaySize();
         lastHeartbeat = SystemClock.uptimeMillis() - 2000;
         if (approval != null) approval.close();
         approval = new ApprovalPrompt(this);
@@ -129,6 +137,7 @@ public final class GuestAccessibilityService extends AccessibilityService {
         if (clipboard != null) clipboard.close();
         if (pendingGesture != null) pendingGesture.finish(false, "Accessibility service disconnected");
         if (marker != null) marker.delete();
+        if (displaySize != null) displaySize.delete();
         if (approval != null) {
             approval.close();
             approval = null;
@@ -221,6 +230,7 @@ public final class GuestAccessibilityService extends AccessibilityService {
 
     private void poll() {
         if (!connected) return;
+        publishDisplaySize();
         long now = SystemClock.uptimeMillis();
         if (now - lastHeartbeat >= 2000) {
             try {
@@ -249,6 +259,35 @@ public final class GuestAccessibilityService extends AccessibilityService {
             receive(awaitingApproval);
         }
         handler.postDelayed(poll, 200);
+    }
+
+    private DisplayMetrics realDisplayMetrics() {
+        getSystemService(WindowManager.class).getDefaultDisplay().getRealMetrics(displayMetrics);
+        return displayMetrics;
+    }
+
+    private void publishDisplaySize() {
+        DisplayMetrics metrics = realDisplayMetrics();
+        int width = metrics.widthPixels;
+        int height = metrics.heightPixels;
+        if (width <= 0 || height <= 0) {
+            displaySize.delete();
+            publishedWidth = 0;
+            publishedHeight = 0;
+            return;
+        }
+        if (width == publishedWidth && height == publishedHeight) return;
+        try {
+            String size = width + " " + height + "\n";
+            AgentFiles.publish(displaySize, size.getBytes(StandardCharsets.US_ASCII));
+            publishedWidth = width;
+            publishedHeight = height;
+        } catch (IOException failure) {
+            displaySize.delete();
+            publishedWidth = 0;
+            publishedHeight = 0;
+            Log.w(TAG, "Could not publish display size", failure);
+        }
     }
 
     private void receive(boolean awaitingApproval) {
@@ -417,8 +456,7 @@ public final class GuestAccessibilityService extends AccessibilityService {
     }
 
     private void gesture(String id, String stepScriptId, int x1, int y1, int x2, int y2, long duration) {
-        DisplayMetrics metrics = new DisplayMetrics();
-        getSystemService(WindowManager.class).getDefaultDisplay().getRealMetrics(metrics);
+        DisplayMetrics metrics = realDisplayMetrics();
         if (x1 < 0 || x1 >= metrics.widthPixels || x2 < 0 || x2 >= metrics.widthPixels
                 || y1 < 0 || y1 >= metrics.heightPixels || y2 < 0 || y2 >= metrics.heightPixels) {
             throw new IllegalArgumentException("Coordinates are outside the display");
@@ -574,6 +612,9 @@ public final class GuestAccessibilityService extends AccessibilityService {
             xml.startTag(null, "hierarchy");
             int rotation = getSystemService(WindowManager.class).getDefaultDisplay().getRotation();
             xml.attribute(null, "rotation", Integer.toString(rotation));
+            DisplayMetrics metrics = realDisplayMetrics();
+            xml.attribute(null, "width", Integer.toString(metrics.widthPixels));
+            xml.attribute(null, "height", Integer.toString(metrics.heightPixels));
             appendNode(root, xml, buffer, 0, 0, new int[1]);
             xml.endTag(null, "hierarchy");
             xml.endDocument();

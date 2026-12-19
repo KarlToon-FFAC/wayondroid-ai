@@ -34,7 +34,7 @@ python check_codex.py -t $t
 
 ### 从 P0 预发行版更新语音组件
 
-已有实例可下载同一版的 `AgentOS.apk`、`agentosd-linux-arm64` 和 `SHA256SUMS.txt`，核对两个文件的 SHA-256。新版 CI 宿主内置同版的 ARM64 语音服务。应用内更新宿主和控制台后，完整停止再启动一次 Waydroid 实例，宿主会在启动前替换已有的 agentosd 并备份旧文件为 agentosd.previous。仅从休眠恢复不会触发替换。手动部署时，结束语音会话和运行中的任务，保持唯一的目标实例运行，在仓库根目录执行以下命令。将下载目录填入 `$out`，将 ADB 的 transport_id 填入 `$t`。
+已有实例可下载同一版的 `AgentOS.apk`、`agentosd-linux-arm64` 和 `SHA256SUMS.txt`，核对两个文件的 SHA-256。新版 CI 宿主内置同版的 ARM64 语音服务和 Computer Use 工具。应用内更新宿主和控制台后，完整停止再启动一次 Waydroid 实例，宿主会在启动前替换已有的 agentosd 和 agentos-mcp，并分别保留 .previous 备份。仅从休眠恢复不会触发替换。手动部署时，结束语音会话和运行中的任务，保持唯一的目标实例运行，在仓库根目录执行以下命令。将下载目录填入 `$out`，将 ADB 的 transport_id 填入 `$t`。
 
 ~~~powershell
 python scripts/agentos/install_console.py -t $t --daemon "$out/agentosd-linux-arm64" --apk "$out/AgentOS.apk" --no-launch
@@ -157,3 +157,9 @@ python3 -B scripts/agentos/host/test_guest_uninstall.py -t <transport-id> <insta
 在宿主设置中开启「共享手机定位」，允许位置权限。检查手机和内嵌 Android 的定位总开关，给地图应用授予使用期间的位置权限。进入运行中的实例后，仅在前台接收手机定位，退到后台或画中画时取消。桥接通过内嵌系统的 Android 测试位置提供程序转发真实坐标，部分地图会拒绝模拟来源。不会自动开启任一系统的定位总开关，也不向地图应用授予模拟位置权限。
 
 连续语音的录音和播放文件分别限制为 128 和 192 MiB，按两端采样率折算各约 70 分钟，云端也可能提前结束。遇到中断请记录提示和已通话时间，不需要提供语音内容。短暂 ICE 断连可等待底层恢复，不自动建立新的计费会话。
+
+## 截图和坐标
+
+MCP 只调整送给模型的画面。按比例缩小到长边不超过 1024、总面积不超过 60 万像素，不放大小画面。Android 13 上优先直接处理本地 RGBA 帧，在缩小后编码一次 PNG，遇到其他格式回退到系统 PNG。屏幕端保持原始显示清晰度。像素减少量不等同于计费 token 减少量。
+
+每个 stdio 连接单独记录显示尺寸。无障碍树的 bounds 使用与截图相同的画布。点击、滑动、脚本及标注工具在执行前统一转换回内嵌屏幕坐标。尺寸变化时中止旧坐标的操作，重新观察后再执行。Android Activity 视图回退信息中的父级相对位置不会当成屏幕绝对位置。

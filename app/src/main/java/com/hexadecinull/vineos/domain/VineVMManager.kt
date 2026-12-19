@@ -149,14 +149,17 @@ class VineVMManager @Inject constructor(
         if (isRootless(instance.id) && "arm64-v8a" in hostAbis) {
             try {
                 val dir = provisioner.instanceDir(instance.id)
-                if (dir.canonicalFile.parentFile == File(context.filesDir, "instances").canonicalFile &&
-                    context.assets.list("")?.contains("agentosd-linux-arm64") == true) {
-                    context.assets.open("agentosd-linux-arm64").use {
-                        BundledDaemon.upgrade(dir.canonicalFile, it)
+                if (dir.canonicalFile.parentFile == File(context.filesDir, "instances").canonicalFile) {
+                    val assets = context.assets.list("").orEmpty()
+                    for (program in listOf("agentosd", "agentos-mcp")) {
+                        val asset = "$program-linux-arm64"
+                        if (asset in assets) context.assets.open(asset).use {
+                            BundledDaemon.upgrade(dir.canonicalFile, program, it)
+                        }
                     }
                 }
             } catch (_: IOException) {
-                android.util.Log.w("VineVMManager", "Keeping installed AgentOS daemon after upgrade failure")
+                android.util.Log.w("VineVMManager", "Could not upgrade an embedded AgentOS component")
             }
         }
         val gpuAvailable = listOf("libvine_kumquat.so", "libgfxstream_backend.so", "libvine_vk_gfxstream.so", "libc++_shared.so")

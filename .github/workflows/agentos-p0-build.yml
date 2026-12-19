@@ -93,6 +93,15 @@ jobs:
           readelf -h "$target" | grep -Eq 'Machine: +AArch64'
           install -Dm644 "$target" "$GITHUB_WORKSPACE/app/src/main/assets/agentosd-linux-arm64"
 
+      - name: Test and bundle guest Computer Use tools
+        working-directory: scripts/agentos/mcp
+        run: |
+          set -euo pipefail
+          go test -mod=readonly ./...
+          target="$GITHUB_WORKSPACE/app/src/main/assets/agentos-mcp-linux-arm64"
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -mod=readonly -trimpath -o "$target" .
+          readelf -h "$target" | grep -Eq 'Machine: +AArch64'
+
       - name: Prepare existing Android SDK or install command-line tools
         shell: bash
         run: |
@@ -263,6 +272,9 @@ jobs:
                           sys.exit("Bundled daemon differs from release")
                   if not sizes.get("assets/guest-location.sh"):
                       sys.exit("Missing location bridge")
+                  with open("app/src/main/assets/agentos-mcp-linux-arm64", "rb") as mcp:
+                      if apk.read("assets/agentos-mcp-linux-arm64") != mcp.read():
+                          sys.exit("Missing or mismatched Computer Use tools")
                   for name in required:
                       path = f"lib/arm64-v8a/lib{name}.so"
                       if not sizes.get(path):
@@ -417,7 +429,7 @@ jobs:
             printf -- '- **VersionCode**: `%s`\n' "$version_code"
             printf -- '- **Commit**: `%s`\n' "$short_commit"
             printf -- '- **Guest AgentOS APK**: `AgentOS.apk` (`ai.agentos.console`, versionCode `%s`, offline Vosk bundled: `%s`, cert SHA-256 `%s`)\n' "$agentos_version_code" "$agentos_vosk_bundled" "$agentos_signing_cert_sha256"
-            printf -- '- **AgentOS daemon** is bundled in the host. Update both APKs and fully stop and start the ARM64 Waydroid instance to upgrade an existing daemon.\n'
+            printf -- '- **AgentOS runtime** and Computer Use tools are bundled in the host. Update both APKs and fully stop and start the ARM64 Waydroid instance to upgrade existing components.\n'
             if [[ -s dist/AGENTOS_DELTA_SUMMARY.md ]]; then
               cat dist/AGENTOS_DELTA_SUMMARY.md
             fi

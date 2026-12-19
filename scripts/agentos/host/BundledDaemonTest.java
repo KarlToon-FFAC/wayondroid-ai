@@ -23,6 +23,10 @@ public class BundledDaemonTest {
         assert Arrays.equals(Files.readAllBytes(live), next) && Files.isExecutable(live);
         assert !BundledDaemon.upgrade(instance.toFile(), new ByteArrayInputStream(next));
         assert Arrays.equals(Files.readAllBytes(folder.resolve("agentosd.previous")), old);
+        Files.write(folder.resolve("agentos-mcp"), old);
+        assert BundledDaemon.upgrade(instance.toFile(), "agentos-mcp", new ByteArrayInputStream(next));
+        assert Arrays.equals(Files.readAllBytes(folder.resolve("agentos-mcp")), next);
+        assert Arrays.equals(Files.readAllBytes(folder.resolve("agentos-mcp.previous")), old);
         try {
             BundledDaemon.upgrade(instance.toFile(), new ByteArrayInputStream(new byte[1]));
             throw new AssertionError("Invalid candidate installed");
