@@ -226,6 +226,33 @@ class VineVMManager @Inject constructor(
         helperFor(instanceId).send("agent_send", instanceId, GuestProtocol.textLine(text))
     }
 
+    fun createVolumeSync(instanceId: String, syncScope: CoroutineScope): GuestVolumeSync =
+        GuestVolumeSync(context, this, instanceId, syncScope)
+
+    suspend fun readGuestMediaVolume(instanceId: String): VolumeReading? {
+        if (!isActive(instanceId)) return null
+        val reply = helperFor(instanceId).request("exec", instanceId, "3000", "cmd", "media_session", "volume", "--stream", "3", "--get")
+        if (!reply.ok) return null
+        return VolumeSyncMath.parseGuestVolumeOutput(reply.payload)
+    }
+
+    suspend fun setGuestMediaVolume(instanceId: String, level: Int): Boolean {
+        if (!isActive(instanceId)) return false
+        val reply = helperFor(instanceId).request(
+            "exec",
+            instanceId,
+            "3000",
+            "cmd",
+            "media_session",
+            "volume",
+            "--stream",
+            "3",
+            "--set",
+            level.toString(),
+        )
+        return reply.ok
+    }
+
     suspend fun listApps(instanceId: String): Result<List<GuestApp>> {
         val failure = connectFor(instanceId)
         if (failure != null) return Result.failure(IOException(failure))

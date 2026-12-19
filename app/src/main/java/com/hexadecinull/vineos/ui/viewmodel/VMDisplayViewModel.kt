@@ -13,6 +13,7 @@ import com.hexadecinull.vineos.data.models.VMInstance
 import com.hexadecinull.vineos.data.models.VMStatus
 import com.hexadecinull.vineos.data.repository.AppPreferences
 import com.hexadecinull.vineos.data.repository.InstanceRepository
+import com.hexadecinull.vineos.domain.GuestVolumeSync
 import com.hexadecinull.vineos.domain.VineVMManager
 import com.hexadecinull.vineos.helper.TouchPoint
 import com.hexadecinull.vineos.native.VineRuntime
@@ -59,11 +60,15 @@ class VMDisplayViewModel @Inject constructor(
     private var surface: Surface? = null
     private val lock = Any()
     private var jobs = emptyList<Job>()
+    private var volumeSync: GuestVolumeSync? = null
 
     fun attach(id: String) {
         detach()
         val statusJob = viewModelScope.launch {
-            vmManager.statusFlow(id).collect { status = it }
+            vmManager.statusFlow(id).collect { next ->
+                status = next
+                if (next == VMStatus.RUNNING) startVolumeSync(id) else stopVolumeSync()
+            }
         }
         val errorJob = viewModelScope.launch {
             vmManager.errorFlow(id).collect { errorText = it }
@@ -80,6 +85,7 @@ class VMDisplayViewModel @Inject constructor(
     fun detach() {
         jobs.forEach { it.cancel() }
         jobs = emptyList()
+        stopVolumeSync()
         closeDisplay()
         instance = null
         hasFrame = false
@@ -161,7 +167,7 @@ class VMDisplayViewModel @Inject constructor(
 
     fun pressRecents() = pressKey(KeyEvent.KEYCODE_APP_SWITCH)
 
-    // Volume keys go to the guest while it runs; it makes its own repeats
+    // Hardware volume keys adjust the host system volume directly; GuestVolumeSync keeps the guest in lockstep.
     fun onHardwareKey(event: KeyEvent): Boolean {
         if (event.keyCode !in GUEST_KEYS || !isActive) return false
         val id = instance?.id ?: return false
@@ -182,7 +188,18 @@ class VMDisplayViewModel @Inject constructor(
         vmManager.stopInstance(current)
     }
 
+    private fun startVolumeSync(instanceId: String) {
+        if (volumeSync != null) return
+        volumeSync = vmManager.createVolumeSync(instanceId, viewModelScope).also { it.start() }
+    }
+
+    private fun stopVolumeSync() {
+        volumeSync?.stop()
+        volumeSync = null
+    }
+
     override fun onCleared() {
+        stopVolumeSync()
         closeDisplay()
         super.onCleared()
     }
@@ -190,6 +207,6 @@ class VMDisplayViewModel @Inject constructor(
     companion object {
         private const val OPEN_RETRY_MS = 500L
         private const val INFO_POLL_MS = 400L
-        private val GUEST_KEYS = setOf(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_VOLUME_MUTE)
+        private val GUEST_KEYS = emptySet<Int>()
     }
 }
