@@ -38,9 +38,10 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.hexadecinull.vineos.data.models.VMStatus
 import com.hexadecinull.vineos.domain.shortcuts.ShortcutLauncher
 import com.hexadecinull.vineos.domain.shortcuts.ShortcutTarget
-import com.hexadecinull.vineos.data.models.VMStatus
+import com.hexadecinull.vineos.input.VolumeKeyShortcut
 import com.hexadecinull.vineos.ui.GuestKeys
 import com.hexadecinull.vineos.ui.navigation.Screen
 import com.hexadecinull.vineos.ui.navigation.bottomNavItems
@@ -72,8 +73,16 @@ class MainActivity : ComponentActivity() {
 
     private var pendingRoute by mutableStateOf<String?>(null)
 
+    // Volume Up + Volume Down together toggles the AgentOS voice session, on host screens and the guest display alike
+    private val volumeShortcut by lazy { VolumeKeyShortcut(this) }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean =
-        GuestKeys.handler?.invoke(event) == true || super.dispatchKeyEvent(event)
+        volumeShortcut.onKeyEvent(event) || GuestKeys.handler?.invoke(event) == true || super.dispatchKeyEvent(event)
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) volumeShortcut.reset()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

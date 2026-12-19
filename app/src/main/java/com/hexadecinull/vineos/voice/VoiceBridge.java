@@ -71,6 +71,27 @@ public final class VoiceBridge extends ContentProvider implements Application.Ac
             } finally { temp.delete(); }
         } catch (IOException bad) { Log.w("VoiceBridge","Switch delivery failed"); }
     }
+    /**
+     * Dual volume-key shortcut: asks the embedded AgentOS to toggle its voice session. Unlike the side slider,
+     * the guest decides the direction from its own VoiceSessionService state, so a muted session still ends.
+     * Returns true when the request was published to the one active embedded system.
+     */
+    public static boolean toggleVoice(Context ctx) {
+        File dir = instanceFiles(ctx);
+        if (dir == null) return false;
+        try {
+            File temp = File.createTempFile(".side", ".tmp", dir);
+            try {
+                Files.write(temp.toPath(), "toggle".getBytes(StandardCharsets.US_ASCII));
+                if (!temp.renameTo(new File(dir, "side-switch"))) throw new IOException("switch publish");
+                Log.i("VoiceBridge", "dual volume toggle");
+                return true;
+            } finally { temp.delete(); }
+        } catch (IOException bad) {
+            Log.w("VoiceBridge", "Switch delivery failed");
+            return false;
+        }
+    }
     @Override public boolean onCreate() {
         app = (Application)getContext().getApplicationContext();
         if (app == null) return false;

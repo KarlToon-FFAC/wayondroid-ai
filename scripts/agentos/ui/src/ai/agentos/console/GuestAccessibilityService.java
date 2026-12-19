@@ -124,6 +124,14 @@ public final class GuestAccessibilityService extends AccessibilityService {
             String value = new String(Files.readAllBytes(claim.toPath()), StandardCharsets.US_ASCII);
             if ("stop".equals(value)) {
                 if (VoiceSessionService.isRunning()) VoiceSessionService.end(this);
+            } else if ("toggle".equals(value)) {
+                // Host dual volume-key shortcut: end a running session, otherwise start one like "start" does.
+                if (VoiceSessionService.isRunning()) {
+                    VoiceSessionService.end(this);
+                } else if (!blocked && floating != null
+                        && Math.abs(System.currentTimeMillis() - claim.lastModified()) < 2500) {
+                    floating.openVoiceSession();
+                }
             } else if (!blocked && "start".equals(value) && floating != null
                     && Math.abs(System.currentTimeMillis() - claim.lastModified()) < 2500) {
                 floating.openVoiceSession();
