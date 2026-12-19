@@ -231,6 +231,7 @@ private:
                      " bytes, peak " + std::to_string(s.peak));
     }
     void create_record(uint32_t tag, TagReader& r);
+    bool open_record(Record& record);
     void playback_latency(uint32_t tag, TagReader& r);
     void record_latency(uint32_t tag, TagReader& r);
     Playback* playback(uint32_t index) {
@@ -484,13 +485,7 @@ void Connection::create_record(uint32_t tag, TagReader& r) {
     s->corked = corked;
     s->index = next_index_++;
 
-    Record* raw = s.get();
-    Server* server = server_;
-    s->device = server_->backend()->open_input(s->ss, [raw, server](const uint8_t* src, size_t bytes) {
-        raw->push(src, bytes);
-        server->wake();
-    });
-    if (!s->device) {
+    if (!corked && !open_record(*s)) {
         error(tag, kErrNoEntity);
         return;
     }
@@ -504,6 +499,14 @@ void Connection::create_record(uint32_t tag, TagReader& r) {
     server_->log("record stream " + std::to_string(s->index) + ": " + std::to_string(s->ss.rate) + " Hz, " +
                  std::to_string(s->ss.channels) + " ch, format " + std::to_string(s->ss.format));
     records_[s->index] = std::move(s);
+}
+
+bool Connection::open_record(Record& record) {
+    record.device = server_->backend()->open_input(record.ss, [&record, server = server_](const uint8_t* src, size_t bytes) {
+        record.push(src, bytes);
+        server->wake();
+    });
+    return record.device != nullptr;
 }
 
 void Connection::playback_latency(uint32_t tag, TagReader& r) {
@@ -606,8 +609,19 @@ void Connection::packet(const uint8_t* p, size_t n) {
             std::lock_guard<std::mutex> lock(s->mu);
             s->corked = b;
         } else if (Record* rs = command == kCorkRecordStream ? record(index) : nullptr) {
-            std::lock_guard<std::mutex> lock(rs->mu);
-            rs->corked = b;
+            {
+                std::lock_guard<std::mutex> lock(rs->mu);
+                rs->corked = b;
+            }
+            // Closing waits for callbacks, which can take the record lock.
+            if (b) {
+                rs->device.reset();
+            } else if (!rs->device && !open_record(*rs)) {
+                std::lock_guard<std::mutex> lock(rs->mu);
+                rs->corked = true;
+                error(tag, kErrNoEntity);
+                return;
+            }
         } else {
             error(tag, kErrNoEntity);
             return;

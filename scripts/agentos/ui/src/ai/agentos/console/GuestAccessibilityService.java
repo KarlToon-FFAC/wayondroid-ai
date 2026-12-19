@@ -16,6 +16,7 @@ import android.text.InputType;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.util.Xml;
+import android.view.Choreographer;
 import android.view.KeyEvent;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
@@ -41,6 +42,7 @@ public final class GuestAccessibilityService extends AccessibilityService {
     private static final int MAX_XML_CHARS = 40_000;
     private static final int MAX_REQUEST_BYTES = 128 * 1024;
     private static final int MAX_TEXT_BYTES = 64 * 1024;
+    private static final long GESTURE_CALLBACK_GRACE_MS = 2_000;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable poll = this::poll;
     private File request;
@@ -49,7 +51,7 @@ public final class GuestAccessibilityService extends AccessibilityService {
     private File marker;
     private static volatile boolean serviceConnected;
     private boolean connected;
-    private boolean gesturePending;
+    private PendingGesture pendingGesture;
     private long lastHeartbeat;
     private long lastPermissionCheck;
     private FloatingConsole floating;
@@ -63,9 +65,10 @@ public final class GuestAccessibilityService extends AccessibilityService {
         claimed = new File(getFilesDir(), "a11y.inflight");
         response = new File(getFilesDir(), "a11y.response");
         marker = new File(getFilesDir(), "a11y.enabled");
+        connected = false;
+        if (pendingGesture != null) pendingGesture.finish(false, "Accessibility service reconnected");
         connected = true;
         serviceConnected = true;
-        gesturePending = false;
         lastHeartbeat = SystemClock.uptimeMillis() - 2000;
         if (approval != null) approval.close();
         approval = new ApprovalPrompt(this);
@@ -115,6 +118,7 @@ public final class GuestAccessibilityService extends AccessibilityService {
         connected = false;
         serviceConnected = false;
         handler.removeCallbacks(poll);
+        if (pendingGesture != null) pendingGesture.finish(false, "Accessibility service disconnected");
         if (marker != null) marker.delete();
         if (approval != null) {
             approval.close();
@@ -218,7 +222,7 @@ public final class GuestAccessibilityService extends AccessibilityService {
             }
             lastHeartbeat = now;
         }
-        boolean awaitingApproval = approval.update(!gesturePending);
+        boolean awaitingApproval = approval.update(pendingGesture == null);
         consumeSwitch(awaitingApproval || (feedback != null && feedback.isPermissionWindow()));
         boolean settingsForeground = SettingsActivity.isForeground();
         boolean consoleForeground = ConsoleActivity.isForeground() || settingsForeground;
@@ -231,7 +235,7 @@ public final class GuestAccessibilityService extends AccessibilityService {
             annotations.poll(awaitingApproval || settingsForeground
                     || (feedback != null && feedback.isPermissionWindow()));
         }
-        if (!gesturePending && request.renameTo(claimed)) receive(awaitingApproval);
+        if (pendingGesture == null && request.renameTo(claimed)) receive(awaitingApproval);
         handler.postDelayed(poll, 200);
     }
 
@@ -248,7 +252,7 @@ public final class GuestAccessibilityService extends AccessibilityService {
             if (awaitingApproval) {
                 reply(id, false, "Action approval is awaiting an on-screen decision");
             } else {
-                execute(lines[0].trim().split("\\s+"), id);
+                execute(lines[0].trim().split("\\s+"), id, null);
             }
         } catch (IOException | IllegalArgumentException | SecurityException error) {
             reply(id, false, error.getMessage() == null ? "Accessibility request failed" : error.getMessage());
@@ -260,7 +264,27 @@ public final class GuestAccessibilityService extends AccessibilityService {
     private String scriptId = "";
     private String scriptPackage = "";
 
-    private void execute(String[] args, String id) throws IOException {
+    private void checkScriptWindow(String stepScriptId) throws IOException {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) throw new IOException("No active window for script");
+        try {
+            CharSequence pkg = root.getPackageName();
+            if (pkg == null || pkg.length() == 0 || isPermissionController(pkg)
+                    || getPackageName().contentEquals(pkg) || "com.android.systemui".contentEquals(pkg)) {
+                throw new IOException("Script cannot run in this window");
+            }
+            if (!stepScriptId.equals(scriptId)) {
+                scriptId = stepScriptId;
+                scriptPackage = pkg.toString();
+            } else if (!scriptPackage.contentEquals(pkg)) {
+                throw new IOException("Foreground application changed");
+            }
+        } finally {
+            root.recycle();
+        }
+    }
+
+    private void execute(String[] args, String id, String stepScriptId) throws IOException {
         if (SettingsActivity.isForeground() && !"dump".equals(args[0]) && !"key".equals(args[0])) {
             throw new IllegalArgumentException("AgentOS settings require direct user interaction");
         }
@@ -270,24 +294,8 @@ public final class GuestAccessibilityService extends AccessibilityService {
                         || !("tap".equals(args[2]) || "swipe".equals(args[2]))) {
                     throw new IllegalArgumentException("Invalid automation step");
                 }
-                AccessibilityNodeInfo root = getRootInActiveWindow();
-                if (root == null) throw new IOException("No active window for script");
-                try {
-                    CharSequence pkg = root.getPackageName();
-                    if (pkg == null || pkg.length() == 0 || isPermissionController(pkg)
-                            || getPackageName().contentEquals(pkg) || "com.android.systemui".contentEquals(pkg)) {
-                        throw new IOException("Script cannot run in this window");
-                    }
-                    if (!args[1].equals(scriptId)) {
-                        scriptId = args[1];
-                        scriptPackage = pkg.toString();
-                    } else if (!scriptPackage.contentEquals(pkg)) {
-                        throw new IOException("Foreground application changed");
-                    }
-                } finally {
-                    root.recycle();
-                }
-                execute(java.util.Arrays.copyOfRange(args, 2, args.length), id);
+                checkScriptWindow(args[1]);
+                execute(java.util.Arrays.copyOfRange(args, 2, args.length), id, args[1]);
                 break;
             case "dump":
                 requireCount(args, 1);
@@ -295,12 +303,12 @@ public final class GuestAccessibilityService extends AccessibilityService {
                 break;
             case "tap":
                 requireCount(args, 3);
-                gesture(id, Integer.parseInt(args[1]), Integer.parseInt(args[2]),
+                gesture(id, stepScriptId, Integer.parseInt(args[1]), Integer.parseInt(args[2]),
                         Integer.parseInt(args[1]), Integer.parseInt(args[2]), 55);
                 break;
             case "swipe":
                 requireCount(args, 6);
-                gesture(id, Integer.parseInt(args[1]), Integer.parseInt(args[2]),
+                gesture(id, stepScriptId, Integer.parseInt(args[1]), Integer.parseInt(args[2]),
                         Integer.parseInt(args[3]), Integer.parseInt(args[4]), Long.parseLong(args[5]));
                 break;
             case "key":
@@ -396,7 +404,7 @@ public final class GuestAccessibilityService extends AccessibilityService {
         }
     }
 
-    private void gesture(String id, int x1, int y1, int x2, int y2, long duration) {
+    private void gesture(String id, String stepScriptId, int x1, int y1, int x2, int y2, long duration) {
         DisplayMetrics metrics = new DisplayMetrics();
         getSystemService(WindowManager.class).getDefaultDisplay().getRealMetrics(metrics);
         if (x1 < 0 || x1 >= metrics.widthPixels || x2 < 0 || x2 >= metrics.widthPixels
@@ -411,20 +419,95 @@ public final class GuestAccessibilityService extends AccessibilityService {
         path.lineTo(x2, y2);
         GestureDescription gesture = new GestureDescription.Builder()
                 .addStroke(new GestureDescription.StrokeDescription(path, 0, duration)).build();
-        gesturePending = dispatchGesture(gesture, new GestureResultCallback() {
-            @Override public void onCompleted(GestureDescription description) {
-                gesturePending = false;
-                if (connected) reply(id, true, "");
+        // Android cancels active touches when dispatchGesture starts a new gesture.
+        if (floating != null && floating.isDockPressed()) {
+            reply(id, false, "The floating control is being held");
+            return;
+        }
+        PendingGesture operation = new PendingGesture(id, floating);
+        pendingGesture = operation;
+        handler.postDelayed(operation.timeout, duration + GESTURE_CALLBACK_GRACE_MS);
+        Runnable dispatch = () -> {
+            if (pendingGesture != operation) return;
+            if (operation.dock != null && operation.dock.isDockPressed()) {
+                operation.finish(false, "The floating control is being held");
+                return;
             }
+            try {
+                if (!dispatchGesture(gesture, operation, handler)) {
+                    operation.finish(false, "Unable to dispatch gesture");
+                    return;
+                }
+            } catch (RuntimeException error) {
+                operation.finish(false, "Unable to dispatch gesture");
+                Log.w(TAG, "Could not dispatch accessibility gesture", error);
+                return;
+            }
+            operation.dispatched = true;
+            if (feedback != null) feedback.gesture(x1, y1, x2, y2, duration);
+        };
+        try {
+            if (operation.dock == null || !operation.dock.prepareGesture(x1, y1, x2, y2)) {
+                dispatch.run();
+                return;
+            }
+            // Let the window traversal and the following frame publish the input flags first.
+            Choreographer choreographer = Choreographer.getInstance();
+            choreographer.postFrameCallback(frame -> choreographer.postFrameCallback(nextFrame -> {
+                if (pendingGesture != operation) return;
+                try {
+                    if (approval.update(false)) throw new IOException("Action approval is awaiting an on-screen decision");
+                    if (SettingsActivity.isForeground()) throw new IOException("AgentOS settings require direct user interaction");
+                    if (stepScriptId != null) checkScriptWindow(stepScriptId);
+                } catch (IOException error) {
+                    operation.finish(false, error.getMessage());
+                    return;
+                } catch (RuntimeException error) {
+                    operation.finish(false, "Unable to verify gesture target");
+                    Log.w(TAG, "Could not verify accessibility gesture target", error);
+                    return;
+                }
+                dispatch.run();
+            }));
+        } catch (RuntimeException error) {
+            operation.finish(false, "Unable to make the floating control touch-through");
+            Log.w(TAG, "Could not prepare floating control for gesture", error);
+        }
+    }
 
-            @Override public void onCancelled(GestureDescription description) {
-                gesturePending = false;
-                if (feedback != null) feedback.cancelledGesture();
-                if (connected) reply(id, false, "Gesture was cancelled");
+    private final class PendingGesture extends GestureResultCallback {
+        final String id;
+        final FloatingConsole dock;
+        final Runnable timeout = () -> finish(false, "Gesture did not finish in time");
+        boolean dispatched;
+
+        PendingGesture(String id, FloatingConsole dock) {
+            this.id = id;
+            this.dock = dock;
+        }
+
+        @Override public void onCompleted(GestureDescription description) {
+            finish(true, "");
+        }
+
+        @Override public void onCancelled(GestureDescription description) {
+            finish(false, "Gesture was cancelled");
+        }
+
+        void finish(boolean success, String details) {
+            if (pendingGesture != this) return;
+            pendingGesture = null;
+            handler.removeCallbacks(timeout);
+            if (dock != null) {
+                try {
+                    dock.restoreDockTouch();
+                } catch (RuntimeException error) {
+                    Log.w(TAG, "Could not restore floating control touch", error);
+                }
             }
-        }, handler);
-        if (!gesturePending) reply(id, false, "Unable to dispatch gesture");
-        else if (feedback != null) feedback.gesture(x1, y1, x2, y2, duration);
+            if (!success && dispatched && feedback != null) feedback.cancelledGesture();
+            if (connected) reply(id, success, details);
+        }
     }
 
     private void refreshPermissionWindow() {

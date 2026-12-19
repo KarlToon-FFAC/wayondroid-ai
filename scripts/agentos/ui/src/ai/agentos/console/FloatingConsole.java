@@ -58,6 +58,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 final class FloatingConsole {
+    private static final int BALL_SIZE_DP = 48;
+    private static final float BALL_AWAKE_ALPHA = 0.82f;
+    private static final float BALL_IDLE_ALPHA = 0.62f;
     private static final long FADE_DELAY_MS = 4_000;
     private static final long TUCK_DELAY_MS = 2_300;
     private static final long PUSH_TO_TALK_HOLD_MS = FloatingButtonTouchStateMachine.LONG_PRESS_MS;
@@ -129,7 +132,7 @@ final class FloatingConsole {
         files = new AgentFiles(context.getFilesDir());
         sessionControls = new FloatingSessionControls(context, window);
         suppressed = ConsoleActivity.isForeground();
-        ballWidth = dp(60);
+        ballWidth = dp(BALL_SIZE_DP);
         ballHeight = ballWidth;
         modelsFile = new File(context.getFilesDir(), "models.json");
         contextFile = new File(context.getFilesDir(), "context.json");
@@ -151,8 +154,10 @@ final class FloatingConsole {
         LinearLayout control = row();
         control.setGravity(Gravity.CENTER);
         control.setPadding(dp(4), dp(3), dp(4), dp(3));
-        control.setBackground(new RippleDrawable(ColorStateList.valueOf(0x58ffffff), glass, shape(0xffffffff, 30)));
-        control.setElevation(dp(6));
+        control.setBackground(new RippleDrawable(ColorStateList.valueOf(0x58ffffff), glass,
+                shape(0xffffffff, BALL_SIZE_DP / 2)));
+        control.setAlpha(BALL_AWAKE_ALPHA);
+        control.setElevation(dp(4));
         control.setFocusable(true);
         LinearLayout readings = new LinearLayout(context);
         readings.setOrientation(LinearLayout.VERTICAL);
@@ -164,13 +169,14 @@ final class FloatingConsole {
         dockModel.setGravity(Gravity.CENTER);
         dockModel.setIncludeFontPadding(false);
         dockModel.setShadowLayer(dp(1), 0, dp(1), 0xc9ffffff);
-        dockPercent = label("—", 14, GLASS_INK);
+        dockPercent = label("—", 12, GLASS_INK);
+        dockPercent.setSingleLine();
         dockPercent.setIncludeFontPadding(false);
         dockPercent.setGravity(Gravity.CENTER);
         dockPercent.setShadowLayer(dp(1), 0, dp(1), 0xb3ffffff);
         dockSpeed = new ImageView(context);
         dockSpeed.setScaleType(ImageView.ScaleType.CENTER);
-        dockSpeed.setImageDrawable(new FloatingIcon(FloatingIcon.Kind.BOLT, GLASS_ACCENT, dp(10)));
+        dockSpeed.setImageDrawable(new FloatingIcon(FloatingIcon.Kind.BOLT, GLASS_ACCENT, dp(8)));
         GradientDrawable speedPlate = new GradientDrawable();
         speedPlate.setColor(0xd8ffffff);
         speedPlate.setStroke(dp(1), 0xb8ffffff);
@@ -184,7 +190,7 @@ final class FloatingConsole {
         dockSpeed.setVisibility(View.GONE);
         readings.addView(dockModel, new LinearLayout.LayoutParams(-1, -2));
         readings.addView(dockPercent, new LinearLayout.LayoutParams(-1, -2));
-        LinearLayout.LayoutParams speedBounds = new LinearLayout.LayoutParams(dp(18), dp(12));
+        LinearLayout.LayoutParams speedBounds = new LinearLayout.LayoutParams(dp(16), dp(10));
         speedBounds.topMargin = dp(1);
         readings.addView(dockSpeed, speedBounds);
         control.addView(readings, new LinearLayout.LayoutParams(-1, -1));
@@ -211,7 +217,7 @@ final class FloatingConsole {
             Dialog shell = new Dialog(context, android.R.style.Theme_Translucent_NoTitleBar);
             Window candidate = shell.getWindow();
             candidate.setType(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY);
-            candidate.setBackgroundDrawable(shape(0x24e8efff, 30));
+            candidate.setBackgroundDrawable(shape(0x18e8efff, BALL_SIZE_DP / 2));
             candidate.setContentView(control);
             View decor = candidate.getDecorView();
             decor.setPadding(0, 0, 0, 0);
@@ -236,7 +242,7 @@ final class FloatingConsole {
 
     private void updateFrost(boolean enabled) {
         if (Build.VERSION.SDK_INT >= 31 && glassWindow != null) {
-            glassWindow.setBackgroundBlurRadius(enabled ? dp(24) : 0);
+            glassWindow.setBackgroundBlurRadius(enabled ? dp(12) : 0);
             glass.setFrosted(enabled);
         }
     }
@@ -276,6 +282,37 @@ final class FloatingConsole {
         }
         updateBall();
         wakeBall();
+    }
+
+    boolean isDockPressed() {
+        return ballDrag.isPressed();
+    }
+
+    boolean prepareGesture(int x1, int y1, int x2, int y2) {
+        if (ballHost == null) return false;
+        int[] screen = new int[2];
+        ballHost.getLocationOnScreen(screen);
+        // Cover both the laid-out window and the position requested by a pending layout.
+        int left = Math.min(screen[0], ballParams.x);
+        int top = Math.min(screen[1], ballParams.y);
+        int right = Math.max(screen[0], ballParams.x) + ballWidth;
+        int bottom = Math.max(screen[1], ballParams.y) + ballHeight;
+        if (!FloatingButtonTouchStateMachine.gestureMayCrossWindow(x1, y1, x2, y2, left, top, right, bottom)
+                && (snap == null || !snap.isRunning())) return false;
+        setDockTouchThrough(true);
+        return true;
+    }
+
+    void restoreDockTouch() {
+        setDockTouchThrough(false);
+    }
+
+    private void setDockTouchThrough(boolean enabled) {
+        int mask = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        int flags = enabled ? ballParams.flags | mask : ballParams.flags & ~mask;
+        if (flags == ballParams.flags) return;
+        ballParams.flags = flags;
+        if (ballHost != null) window.updateViewLayout(ballHost, ballParams);
     }
 
     private void openMenu() {
@@ -926,6 +963,7 @@ final class FloatingConsole {
                 window.updateViewLayout(ballHost, ballParams);
             }
         }
+        if (!ballDrag.isPressed()) wakeBall();
     }
 
     private void submit(String command, String value) {
@@ -1063,7 +1101,7 @@ final class FloatingConsole {
         dockSpeed.setVisibility(accelerated ? View.VISIBLE : View.GONE);
         if (accelerated) {
             dockSpeed.setImageDrawable(new FloatingIcon(FloatingIcon.Kind.BOLT,
-                    ultrafast ? GLASS_ULTRAFAST : GLASS_ACCENT, dp(10)));
+                    ultrafast ? GLASS_ULTRAFAST : GLASS_ACCENT, dp(8)));
         }
         dockSpeed.setContentDescription(ultrafast
                 ? label("极速模型速度", "Ultrafast model speed")
@@ -1106,7 +1144,8 @@ final class FloatingConsole {
         main.removeCallbacks(idle);
         main.removeCallbacks(tuck);
         if (ballHost == null || ballHost.getVisibility() != View.VISIBLE) return;
-        ball.animate().alpha(1).scaleX(1).scaleY(1).setDuration(120).start();
+        ball.animate().alpha(panel == null ? BALL_AWAKE_ALPHA : 1f)
+                .scaleX(1).scaleY(1).setDuration(120).start();
         if (panel == null) {
             main.postDelayed(idle, FADE_DELAY_MS);
             if (!tucked) main.postDelayed(tuck, TUCK_DELAY_MS);
@@ -1115,7 +1154,8 @@ final class FloatingConsole {
 
     private void fadeBall() {
         if (ballHost != null && ballHost.getVisibility() == View.VISIBLE && panel == null) {
-            ball.animate().alpha(0.9f).setDuration(360).start();
+            ball.animate().alpha(VoiceSessionService.isRunning() ? BALL_AWAKE_ALPHA : BALL_IDLE_ALPHA)
+                    .setDuration(360).start();
         }
     }
 

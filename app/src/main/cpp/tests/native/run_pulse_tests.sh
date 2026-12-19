@@ -8,6 +8,9 @@ cpp="$here/../.."
 out="${VINE_TEST_OUT:-$(mktemp -d)}"
 mkdir -p "$out"
 g++ -std=c++17 -O1 -g -Wall -Wextra -Wshadow -fsanitize=address,undefined \
+    "$here/test_capture_control.cpp" -lpthread -o "$out/test_capture_control"
+"$out/test_capture_control"
+g++ -std=c++17 -O1 -g -Wall -Wextra -Wshadow -fsanitize=address,undefined \
     "$here/test_pulse.cpp" "$cpp/audio/pulse/pa_server.cpp" "$cpp/audio/pulse/pa_wire.cpp" \
     $(pkg-config --cflags --libs libpulse-simple alsa) -lpthread -o "$out/test_pulse"
 "$out/test_pulse"

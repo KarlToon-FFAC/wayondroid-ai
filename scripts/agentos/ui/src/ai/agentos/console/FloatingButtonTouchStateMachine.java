@@ -13,6 +13,12 @@ final class FloatingButtonTouchStateMachine {
     static final long LONG_PRESS_MS = 350L;
     static final long PTT_PRESS_MS = 220L;
 
+    static boolean gestureMayCrossWindow(int x1, int y1, int x2, int y2,
+                                         int left, int top, int right, int bottom) {
+        return Math.max(x1, x2) >= left && Math.min(x1, x2) < right
+                && Math.max(y1, y2) >= top && Math.min(y1, y2) < bottom;
+    }
+
     enum DownAction {
         NONE,
         SCHEDULE_LONG_PRESS,

@@ -45,6 +45,8 @@ jobs:
           python3 -B scripts/agentos/host/test_networkstats_compat.py
           python3 -B scripts/agentos/host/gpu_frames.py --self-test
           bash scripts/agentos/host/test_location_bridge.sh
+          g++ -std=c++17 -pthread app/src/main/cpp/tests/native/test_capture_control.cpp -o "$RUNNER_TEMP/test_capture_control"
+          "$RUNNER_TEMP/test_capture_control"
           cc -std=c11 -O2 -Wall -Wextra -Werror scripts/agentos/host/test_gralloc_yuv.c -o "$RUNNER_TEMP/test_gralloc_yuv"
           "$RUNNER_TEMP/test_gralloc_yuv"
 
@@ -60,6 +62,8 @@ jobs:
           set -euo pipefail
           classes="$RUNNER_TEMP/agentos-caption-tests"
           mkdir -p "$classes"
+          javac --release 8 -encoding UTF-8 -d "$classes" src/ai/agentos/console/FloatingButtonTouchStateMachine.java tests/FloatingDockGestureBoundsTest.java
+          java -cp "$classes" ai.agentos.console.FloatingDockGestureBoundsTest
           javac --release 8 -d "$classes" ../../../app/src/main/java/com/hexadecinull/vineos/domain/BundledDaemon.java ../host/BundledDaemonTest.java
           java -ea -cp "$classes" com.hexadecinull.vineos.domain.BundledDaemonTest "$(mktemp -d)"
           javac --release 8 -encoding UTF-8 -d "$classes" \

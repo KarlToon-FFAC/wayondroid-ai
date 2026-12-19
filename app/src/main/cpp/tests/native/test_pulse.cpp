@@ -7,6 +7,7 @@
 
 #include <alsa/asoundlib.h>
 #include <pulse/error.h>
+#include <pulse/pulseaudio.h>
 #include <pulse/simple.h>
 
 #include <atomic>
@@ -61,6 +62,31 @@ struct Tap {
     }
 };
 
+class TrackedInput : public vine::pa::Device {
+public:
+    TrackedInput(std::unique_ptr<vine::pa::Device> device, std::atomic<int>& count)
+        : device_(std::move(device)), count_(count) { ++count_; }
+    ~TrackedInput() override {
+        device_.reset();
+        --count_;
+    }
+
+private:
+    std::unique_ptr<vine::pa::Device> device_;
+    std::atomic<int>& count_;
+};
+
+class TestBackend : public vine::pa::ClockBackend {
+public:
+    using ClockBackend::ClockBackend;
+
+    std::unique_ptr<vine::pa::Device> open_input(const vine::pa::SampleSpec& ss, Push push) override {
+        return std::make_unique<TrackedInput>(ClockBackend::open_input(ss, std::move(push)), active_inputs);
+    }
+
+    std::atomic<int> active_inputs{0};
+};
+
 // 16-bit stereo frames whose samples count up, never zero
 std::vector<int16_t> ramp(size_t frames) {
     std::vector<int16_t> v(frames * 2);
@@ -99,6 +125,54 @@ void test_simple(const std::string& server, Tap& tap) {
     for (uint8_t b : buf) silent = silent && b == 0;
     CHECK(silent, "the clock device records silence");
     pa_simple_free(in);
+}
+
+void test_record_cork(const std::string& server, const TestBackend& backend) {
+    printf("[libpulse corked record stream]\n");
+    std::unique_ptr<pa_mainloop, decltype(&pa_mainloop_free)> loop(pa_mainloop_new(), pa_mainloop_free);
+    std::unique_ptr<pa_context, decltype(&pa_context_unref)> context(
+        pa_context_new(pa_mainloop_get_api(loop.get()), "capture cork test"), pa_context_unref);
+    const int connected = pa_context_connect(context.get(), server.c_str(), PA_CONTEXT_NOAUTOSPAWN, nullptr);
+    CHECK(connected == 0, "connect: %s", pa_strerror(pa_context_errno(context.get())));
+    if (connected < 0) return;
+    while (PA_CONTEXT_IS_GOOD(pa_context_get_state(context.get())) &&
+           pa_context_get_state(context.get()) != PA_CONTEXT_READY) {
+        if (pa_mainloop_iterate(loop.get(), 1, nullptr) < 0) break;
+    }
+    const bool ready = pa_context_get_state(context.get()) == PA_CONTEXT_READY;
+    CHECK(ready, "ready context");
+    if (!ready) return;
+
+    const pa_sample_spec ss = {PA_SAMPLE_S16LE, 16000, 1};
+    std::unique_ptr<pa_stream, decltype(&pa_stream_unref)> stream(
+        pa_stream_new(context.get(), "corked record", &ss, nullptr), pa_stream_unref);
+    const int started = pa_stream_connect_record(stream.get(), nullptr, nullptr, PA_STREAM_START_CORKED);
+    CHECK(started == 0, "connect record stream: %s", pa_strerror(pa_context_errno(context.get())));
+    if (started < 0) return;
+    while (pa_stream_get_state(stream.get()) == PA_STREAM_CREATING) {
+        if (pa_mainloop_iterate(loop.get(), 1, nullptr) < 0) break;
+    }
+    CHECK(pa_stream_get_state(stream.get()) == PA_STREAM_READY, "ready record stream");
+    if (pa_stream_get_state(stream.get()) != PA_STREAM_READY) return;
+    CHECK(backend.active_inputs == 0, "initially corked record leaves host capture idle");
+
+    for (bool cork : {false, true, false, true}) {
+        int success = 0;
+        std::unique_ptr<pa_operation, decltype(&pa_operation_unref)> op(
+            pa_stream_cork(stream.get(), cork,
+                           [](pa_stream*, int ok, void* userdata) { *static_cast<int*>(userdata) = ok; },
+                           &success), pa_operation_unref);
+        while (op && pa_operation_get_state(op.get()) == PA_OPERATION_RUNNING) {
+            if (pa_mainloop_iterate(loop.get(), 1, nullptr) < 0) {
+                pa_operation_cancel(op.get());
+                break;
+            }
+        }
+        CHECK(success, "cork=%d acknowledged", cork);
+        CHECK(backend.active_inputs == (cork ? 0 : 1), "cork=%d updates host capture", cork);
+    }
+    pa_stream_disconnect(stream.get());
+    pa_context_disconnect(context.get());
 }
 
 // The device pulls `burst_ms` at a time; the HAL's buffer is 1024 frames
@@ -181,12 +255,13 @@ int main() {
     const std::string dir = mkdtemp(tmpl);
     const std::string path = dir + "/native";
     Tap tap;
-    vine::pa::ClockBackend backend([&](const uint8_t* p, size_t n) { tap.add(p, n); });
+    TestBackend backend([&](const uint8_t* p, size_t n) { tap.add(p, n); });
     vine::pa::Server server(&backend, [](const std::string& m) { fprintf(stderr, "vine_pulse: %s\n", m.c_str()); });
     std::string err;
     CHECK(server.listen(path, &err), "listen: %s", err.c_str());
     std::thread th([&] { server.run(); });
     setenv("PULSE_CLIENTCONFIG", "/dev/null", 1); // no autospawn, no cookie lookups elsewhere
+    test_record_cork("unix:" + path, backend);
     test_simple("unix:" + path, tap);
     test_alsa("unix:" + path, tap, 4 * 1024, 10);
     {

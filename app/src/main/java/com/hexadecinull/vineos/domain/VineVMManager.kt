@@ -65,6 +65,7 @@ class VineVMManager @Inject constructor(
     private val shortcutStore: AppShortcutStore,
 ) {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val headsetCapture by lazy { HeadsetCapture(context) }
     private val statusFlows = ConcurrentHashMap<String, MutableStateFlow<VMStatus>>()
     private val errorFlows = ConcurrentHashMap<String, MutableStateFlow<String?>>()
     private val pendingLaunch = ConcurrentHashMap<String, String>()
@@ -599,6 +600,9 @@ class VineVMManager @Inject constructor(
         val flow = flowFor(instanceId)
         if (flow.value == status) return
         flow.value = status
+        if (isRootless(instanceId)) {
+            headsetCapture.track(provisioner.instanceDir(instanceId), status == VMStatus.RUNNING)
+        }
         persistQueue.trySend(instanceId to status)
         refreshService()
     }
