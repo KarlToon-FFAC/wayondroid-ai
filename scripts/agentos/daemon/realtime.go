@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -31,6 +32,28 @@ type realtimeNotification struct {
 		Server string `json:"server"`
 		Tool   string `json:"tool"`
 	} `json:"item"`
+}
+
+func publishRealtimeWork(dir, sessionID string, running bool) {
+	if sessionID == "" {
+		return
+	}
+	state := "PULSE"
+	if running {
+		state = "RUNNING"
+	}
+	_ = writePrivateFile(dir, "rt.work", []byte(sessionID+" "+state+"\n"))
+}
+
+func realtimeToolPulse(method, itemType string) bool {
+	switch method {
+	case "thread/realtime/itemAdded":
+		return itemType == "handoff_request" || itemType == "function_call"
+	case "item/started", "item/completed":
+		return itemType == "mcpToolCall" || itemType == "dynamicToolCall"
+	default:
+		return false
+	}
 }
 
 func runRealtimeCodex(ctx context.Context, awaitPeer func() (realtimePeer, error), chat *transcript, models modelState) (sessionErr error) {
@@ -74,7 +97,13 @@ func runRealtimeCodex(ctx context.Context, awaitPeer func() (realtimePeer, error
 	}
 	var activeTurn string
 	var transportClosed bool
+	workSession := realtimeID(chat.dir)
+	workHeartbeat := time.NewTicker(2 * time.Second)
+	defer workHeartbeat.Stop()
 	defer func() {
+		if workSession != "" {
+			_ = os.Remove(chat.dir + "/rt.work")
+		}
 		shutdownRealtime(rpc, thread.id, activeTurn, transportClosed)
 	}()
 	// Codex v3 requires audio output. The media sink discards it unless opted in.
@@ -127,6 +156,10 @@ func runRealtimeCodex(ctx context.Context, awaitPeer func() (realtimePeer, error
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-workHeartbeat.C:
+			if activeTurn != "" {
+				publishRealtimeWork(chat.dir, workSession, true)
+			}
 		case <-startupDeadline:
 			return fmt.Errorf("Codex did not negotiate the realtime conversation")
 		case packet, ok := <-rpc.packets:
@@ -156,6 +189,9 @@ func runRealtimeCodex(ctx context.Context, awaitPeer func() (realtimePeer, error
 			}
 			if isolated {
 				traceRealtimePacket(chat.dir, packet.Method, note)
+			}
+			if realtimeToolPulse(packet.Method, note.Item.Type) {
+				publishRealtimeWork(chat.dir, workSession, activeTurn != "")
 			}
 			switch packet.Method {
 			case "thread/realtime/sdp":
@@ -204,6 +240,7 @@ func runRealtimeCodex(ctx context.Context, awaitPeer func() (realtimePeer, error
 					events.finish(true, nil)
 				}
 				activeTurn = note.Turn.ID
+				publishRealtimeWork(chat.dir, workSession, true)
 				if !isolated {
 					chat.rememberThread(thread.id)
 				}
@@ -231,6 +268,7 @@ func runRealtimeCodex(ctx context.Context, awaitPeer func() (realtimePeer, error
 				}
 				events.finish(note.Turn.Status == "interrupted", nil)
 				events, activeTurn = nil, ""
+				publishRealtimeWork(chat.dir, workSession, false)
 			}
 		}
 	}

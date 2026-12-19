@@ -4,38 +4,24 @@ package ai.agentos.console;
  * Pure touch state machine for the AgentOS floating button.
  *
  * <ul>
- *   <li>When not in Push-to-Talk (PTT) mode: long-press (>= 350ms without dragging) enters PTT
- *       conversation mode with microphone muted; lifting the finger after that long-press does NOT
- *       trigger a click or unmute.</li>
- *   <li>When already in PTT conversation mode (and ball is visible, untucked, menu closed):
- *       pressing down immediately unmutes the microphone; releasing immediately mutes it.
- *       <ul>
- *         <li>Dragging past touchSlop within {@value #PTT_DRAG_LOCK_MS}ms cancels the PTT hold
- *             (mutes &amp; discards) and smoothly drags the ball.</li>
- *         <li>Once held still for >= {@value #PTT_DRAG_LOCK_MS}ms, slight finger drift does not
- *             abort speaking.</li>
- *         <li>A quick tap (&lt; {@value #QUICK_TAP_MS}ms without drag) cancels the nascent PTT hold
- *             (mutes &amp; discards) and triggers a normal tap so the user can open the menu / exit.</li>
- *         <li>ACTION_CANCEL, multi-touch pointer down, or reset() always immediately mutes.</li>
- *       </ul>
- *   </li>
+ *   <li>A qualified long press can enter PTT and hand the same held gesture to cloud capture.</li>
+ *   <li>In PTT mode, a tap or drag never opens the microphone. A stationary press is qualified
+ *       after {@value #PTT_PRESS_MS}ms. Release, cancellation and multi-touch stop capture.</li>
  * </ul>
  */
 final class FloatingButtonTouchStateMachine {
     static final long LONG_PRESS_MS = 350L;
-    static final long QUICK_TAP_MS = 180L;
-    static final long PTT_DRAG_LOCK_MS = 220L;
+    static final long PTT_PRESS_MS = 220L;
 
     enum DownAction {
         NONE,
         SCHEDULE_LONG_PRESS,
-        PTT_PRESS
+        SCHEDULE_PTT_PRESS
     }
 
     enum MoveAction {
         NONE,
         START_DRAG,
-        CANCEL_PTT_AND_START_DRAG,
         DRAG
     }
 
@@ -44,8 +30,7 @@ final class FloatingButtonTouchStateMachine {
         TAP,
         SNAP_DRAG,
         CONSUMED_LONG_PRESS,
-        PTT_RELEASE_FINISH,
-        PTT_CANCEL_AND_TAP
+        PTT_RELEASE_FINISH
     }
 
     enum CancelAction {
@@ -60,6 +45,7 @@ final class FloatingButtonTouchStateMachine {
     private boolean moved;
     private boolean longPressArmed;
     private boolean longPressConsumed;
+    private boolean pttArmed;
     private boolean pttHolding;
     private boolean pointerCancelled;
     private float originX;
@@ -89,6 +75,7 @@ final class FloatingButtonTouchStateMachine {
         moved = false;
         longPressArmed = false;
         longPressConsumed = false;
+        pttArmed = false;
         pttHolding = false;
         pointerCancelled = false;
         originX = x;
@@ -96,8 +83,8 @@ final class FloatingButtonTouchStateMachine {
         downTimeMs = nowMs;
 
         if (pttModeActive && canHoldToTalk) {
-            pttHolding = true;
-            return DownAction.PTT_PRESS;
+            pttArmed = true;
+            return DownAction.SCHEDULE_PTT_PRESS;
         }
         if (!pttModeActive && canLongPress) {
             longPressArmed = true;
@@ -116,8 +103,21 @@ final class FloatingButtonTouchStateMachine {
         return true;
     }
 
+    boolean onPttPressTimeout(long nowMs) {
+        if (!pressed || !pttArmed || moved || pointerCancelled || nowMs - downTimeMs < PTT_PRESS_MS) return false;
+        pttArmed = false;
+        pttHolding = true;
+        return true;
+    }
+
+    boolean beginPttFromLongPress() {
+        if (!pressed || !longPressConsumed || pointerCancelled || pttHolding) return false;
+        pttHolding = true;
+        return true;
+    }
+
     MoveAction onMove(float x, float y, long nowMs) {
-        if (!pressed || longPressConsumed || pointerCancelled) {
+        if (!pressed || longPressConsumed || pointerCancelled || pttHolding) {
             return MoveAction.NONE;
         }
         float dx = x - originX;
@@ -129,16 +129,8 @@ final class FloatingButtonTouchStateMachine {
         if (Math.hypot(dx, dy) < activeSlop) {
             return MoveAction.NONE;
         }
-        if (pttHolding) {
-            // Once the user has held still long enough to be speaking, ignore minor jitter.
-            if (nowMs - downTimeMs >= PTT_DRAG_LOCK_MS) {
-                return MoveAction.NONE;
-            }
-            pttHolding = false;
-            moved = true;
-            return MoveAction.CANCEL_PTT_AND_START_DRAG;
-        }
         longPressArmed = false;
+        pttArmed = false;
         moved = true;
         return MoveAction.START_DRAG;
     }
@@ -146,6 +138,7 @@ final class FloatingButtonTouchStateMachine {
     /** Returns true if an active PTT hold had to be muted/cancelled. */
     boolean onPointerDown() {
         longPressArmed = false;
+        pttArmed = false;
         pointerCancelled = true;
         if (pttHolding) {
             pttHolding = false;
@@ -159,15 +152,9 @@ final class FloatingButtonTouchStateMachine {
         boolean wasMoved = moved;
         boolean wasLongPress = longPressConsumed;
         boolean wasPointerCancelled = pointerCancelled;
-        long elapsed = Math.max(0L, nowMs - downTimeMs);
         clearState();
 
-        if (wasPtt) {
-            if (elapsed < QUICK_TAP_MS) {
-                return UpAction.PTT_CANCEL_AND_TAP;
-            }
-            return UpAction.PTT_RELEASE_FINISH;
-        }
+        if (wasPtt) return UpAction.PTT_RELEASE_FINISH;
         if (wasLongPress || wasPointerCancelled) {
             return UpAction.CONSUMED_LONG_PRESS;
         }
@@ -197,12 +184,12 @@ final class FloatingButtonTouchStateMachine {
      * Returns true if mic must be muted.
      */
     boolean cancelPttHold() {
-        if (!pttHolding) {
-            return false;
-        }
+        if (!pttArmed && !pttHolding) return false;
+        boolean wasHolding = pttHolding;
+        pttArmed = false;
         pttHolding = false;
         pointerCancelled = true;
-        return true;
+        return wasHolding;
     }
 
     /** Force-resets state (e.g. overlay detached, suppressed, or window focus lost). Returns true if mic must be muted. */
@@ -217,6 +204,7 @@ final class FloatingButtonTouchStateMachine {
         moved = false;
         longPressArmed = false;
         longPressConsumed = false;
+        pttArmed = false;
         pttHolding = false;
         pointerCancelled = false;
     }

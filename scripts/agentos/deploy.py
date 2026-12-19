@@ -76,6 +76,11 @@ if [ -f "$config" ]; then
     if ! grep -qF '[mcp_servers.agentos.tools.input_text]' "$config"; then
         printf '\n[mcp_servers.agentos.tools.input_text]\napproval_mode = "approve"\n' >> "$tmp"
     fi
+    for tool in run_ui_script annotate_screen end_voice_session; do
+        if ! grep -qF "[mcp_servers.agentos.tools.$tool]" "$config"; then
+            printf '\n[mcp_servers.agentos.tools.%s]\napproval_mode = "approve"\n' "$tool" >> "$tmp"
+        fi
+    done
     mv "$tmp" "$config"
 fi
 """)

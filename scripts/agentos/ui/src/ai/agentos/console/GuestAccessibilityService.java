@@ -2,12 +2,16 @@ package ai.agentos.console;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
+import android.Manifest;
 import android.graphics.Path;
 import android.graphics.Rect;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.os.Build;
 import android.os.Bundle;
+import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.text.InputType;
 import android.util.DisplayMetrics;
 import android.util.Log;
@@ -50,6 +54,7 @@ public final class GuestAccessibilityService extends AccessibilityService {
     private FloatingConsole floating;
     private ApprovalPrompt approval;
     private LiveFeedback feedback;
+    private ScreenAnnotations annotations;
 
     @Override protected void onServiceConnected() {
         super.onServiceConnected();
@@ -65,6 +70,8 @@ public final class GuestAccessibilityService extends AccessibilityService {
         approval = new ApprovalPrompt(this);
         if (feedback != null) feedback.close();
         feedback = new LiveFeedback(this);
+        if (annotations != null) annotations.clear();
+        annotations = new ScreenAnnotations(this);
         refreshPermissionWindow();
         handler.removeCallbacks(poll);
         handler.post(poll);
@@ -91,6 +98,7 @@ public final class GuestAccessibilityService extends AccessibilityService {
         if (feedback == null || event.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return;
         if (isPermissionController(event.getPackageName())) {
             feedback.setPermissionWindow(true);
+            if (annotations != null) annotations.clear();
         } else if (feedback.isPermissionWindow()) {
             refreshPermissionWindow();
         }
@@ -115,6 +123,10 @@ public final class GuestAccessibilityService extends AccessibilityService {
             feedback.close();
             feedback = null;
         }
+        if (annotations != null) {
+            annotations.clear();
+            annotations = null;
+        }
         if (floating != null) {
             floating.close();
             floating = null;
@@ -130,14 +142,21 @@ public final class GuestAccessibilityService extends AccessibilityService {
             if (claim.length() > 8 || Files.isSymbolicLink(claim.toPath())) return;
             String value = new String(Files.readAllBytes(claim.toPath()), StandardCharsets.US_ASCII);
             if ("stop".equals(value)) {
-                if (VoiceSessionService.isRunning()) VoiceSessionService.end(this);
-            } else if ("toggle".equals(value)) {
-                // Host dual volume-key shortcut: end a running session, otherwise start one like "start" does.
                 if (VoiceSessionService.isRunning()) {
+                    Log.i(TAG, "Volume shortcut: ending active voice session");
                     VoiceSessionService.end(this);
-                } else if (!blocked && floating != null
-                        && Math.abs(System.currentTimeMillis() - claim.lastModified()) < 2500) {
-                    floating.openVoiceSession();
+                }
+            } else if ("toggle".equals(value)) {
+                long age = Math.abs(System.currentTimeMillis() - claim.lastModified());
+                if (age >= 2500) {
+                    Log.i(TAG, "Volume shortcut: ignored stale toggle");
+                } else if (VoiceSessionService.isRunning()) {
+                    Log.i(TAG, "Volume shortcut: ending active voice session");
+                    VoiceSessionService.end(this);
+                } else if (blocked) {
+                    Log.i(TAG, "Volume shortcut: start deferred while permission or approval UI is active");
+                } else {
+                    startVoiceFromVolumeShortcut();
                 }
             } else if (!blocked && "start".equals(value) && floating != null
                     && Math.abs(System.currentTimeMillis() - claim.lastModified()) < 2500) {
@@ -147,6 +166,39 @@ public final class GuestAccessibilityService extends AccessibilityService {
             Log.w(TAG, "Could not read switch state");
         } finally {
             claim.delete();
+        }
+    }
+
+    private void startVoiceFromVolumeShortcut() {
+        boolean microphoneGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED;
+        boolean notificationsGranted = Build.VERSION.SDK_INT < 33
+                || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
+        if (microphoneGranted && notificationsGranted) {
+            try {
+                Log.i(TAG, "Volume shortcut: starting voice service directly");
+                VoiceSessionService.begin(this);
+                return;
+            } catch (RuntimeException failure) {
+                Log.w(TAG, "Volume shortcut: direct voice start failed; opening UI", failure);
+            }
+        } else {
+            Log.i(TAG, "Volume shortcut: opening UI for missing "
+                    + (!microphoneGranted ? "microphone" : "notification") + " permission");
+        }
+
+        if (floating != null) {
+            floating.openVoiceSession();
+            return;
+        }
+        Intent intent = new Intent(this, VoiceSessionActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK
+                        | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
+        intent.putExtra(VoiceSessionActivity.EXTRA_START, true);
+        try {
+            startActivity(intent);
+        } catch (RuntimeException failure) {
+            Log.w(TAG, "Volume shortcut: could not open voice permission UI", failure);
         }
     }
 
@@ -164,11 +216,16 @@ public final class GuestAccessibilityService extends AccessibilityService {
         }
         boolean awaitingApproval = approval.update(!gesturePending);
         consumeSwitch(awaitingApproval || (feedback != null && feedback.isPermissionWindow()));
-        boolean consoleForeground = ConsoleActivity.isForeground() || SettingsActivity.isForeground();
+        boolean settingsForeground = SettingsActivity.isForeground();
+        boolean consoleForeground = ConsoleActivity.isForeground() || settingsForeground;
         if (floating != null) floating.setSuppressed(awaitingApproval || consoleForeground);
         if (feedback != null) {
             if (feedback.isPermissionWindow() && now - lastPermissionCheck >= 500) refreshPermissionWindow();
             feedback.update(now, awaitingApproval || consoleForeground);
+        }
+        if (annotations != null) {
+            annotations.poll(awaitingApproval || settingsForeground
+                    || (feedback != null && feedback.isPermissionWindow()));
         }
         if (!gesturePending && request.renameTo(claimed)) receive(awaitingApproval);
         handler.postDelayed(poll, 200);
@@ -196,8 +253,38 @@ public final class GuestAccessibilityService extends AccessibilityService {
         }
     }
 
+    private String scriptId = "";
+    private String scriptPackage = "";
+
     private void execute(String[] args, String id) throws IOException {
+        if (SettingsActivity.isForeground() && !"dump".equals(args[0]) && !"key".equals(args[0])) {
+            throw new IllegalArgumentException("AgentOS settings require direct user interaction");
+        }
         switch (args[0]) {
+            case "script":
+                if (args.length < 3 || !args[1].matches("[a-f0-9]{32}")
+                        || !("tap".equals(args[2]) || "swipe".equals(args[2]))) {
+                    throw new IllegalArgumentException("Invalid automation step");
+                }
+                AccessibilityNodeInfo root = getRootInActiveWindow();
+                if (root == null) throw new IOException("No active window for script");
+                try {
+                    CharSequence pkg = root.getPackageName();
+                    if (pkg == null || pkg.length() == 0 || isPermissionController(pkg)
+                            || getPackageName().contentEquals(pkg) || "com.android.systemui".contentEquals(pkg)) {
+                        throw new IOException("Script cannot run in this window");
+                    }
+                    if (!args[1].equals(scriptId)) {
+                        scriptId = args[1];
+                        scriptPackage = pkg.toString();
+                    } else if (!scriptPackage.contentEquals(pkg)) {
+                        throw new IOException("Foreground application changed");
+                    }
+                } finally {
+                    root.recycle();
+                }
+                execute(java.util.Arrays.copyOfRange(args, 2, args.length), id);
+                break;
             case "dump":
                 requireCount(args, 1);
                 reply(id, true, dump());

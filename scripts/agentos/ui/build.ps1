@@ -3,6 +3,8 @@ param(
     [string] $SdkRoot = $(if ($env:ANDROID_SDK_ROOT) { $env:ANDROID_SDK_ROOT } else { $env:ANDROID_HOME }),
     [string] $BuildTools = '33.0.2',
     [string] $Platform = 'android-33',
+    [int] $VersionCode = 1,
+    [string] $VersionName = '0.1.0',
     [string] $OutputDirectory = (Join-Path ([IO.Path]::GetTempPath()) 'agentos-ui')
 )
 
@@ -47,8 +49,12 @@ $sources = (Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'src') -Filter '
 try {
     New-Item -ItemType Directory -Path $classes | Out-Null
     Invoke-BuildTool $aapt @('compile', '--dir', (Join-Path $PSScriptRoot 'res'), '-o', $resources)
+    if ($VersionCode -lt 1 -or $VersionName -notmatch '^[a-zA-Z0-9.+_-]+$') {throw 'Invalid version'}
+    $manifest = Join-Path $build.FullName 'AndroidManifest.xml'
+    $xml = (Get-Content (Join-Path $PSScriptRoot 'AndroidManifest.xml') -Raw) -replace 'android:versionCode="[^"]*"',('android:versionCode="' + $VersionCode + '"') -replace 'android:versionName="[^"]*"',('android:versionName="' + $VersionName + '"')
+    [IO.File]::WriteAllText($manifest,$xml)
     Invoke-BuildTool $aapt @('link', '-o', $unsigned, '-I', $androidJar,
-        '--manifest', (Join-Path $PSScriptRoot 'AndroidManifest.xml'), $resources)
+        '--manifest', $manifest, $resources)
 
     Invoke-BuildTool 'javac.exe' (@('--release', '8', '-encoding', 'UTF-8', '-classpath', $androidJar,
         '-d', $classes) + $sources)

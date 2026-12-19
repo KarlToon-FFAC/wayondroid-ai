@@ -39,8 +39,11 @@ import java.util.regex.Pattern;
 final class LiveFeedback {
     private static final String TAG = "AgentOSFeedback";
     private static final String RUNNING = "RUNNING task";
+    private static final String REALTIME = "RUNNING realtime";
     private static final long HOLD_MS = 4700;
     private static final long FADE_MS = 650;
+    private static final long WORK_LEASE_MS = 5500;
+    private static final long WORK_PULSE_MS = 1000;
     private static final Pattern AUTH_TEXT = Pattern.compile(
             "\\b[A-Z0-9]{4,6}-[A-Z0-9]{4,6}\\b|(?i:auth\\.openai\\.com|\\b(?:sk-|sess-)[a-z0-9_-]+"
             + "|\\bbearer\\s|access[_ -]?token|refresh[_ -]?token|device[_ -]?code|api[_ -]?key)|设备码|验证码");
@@ -49,6 +52,8 @@ final class LiveFeedback {
     private final ExecutorService reader = Executors.newSingleThreadExecutor();
     private final WindowManager windows;
     private final File response;
+    private final File realtimeStatus;
+    private final File realtimeWork;
     private final ConversationHistory history;
     private final GlowView surface;
     private final SpeechGuide guide;
@@ -60,6 +65,8 @@ final class LiveFeedback {
     private boolean attached;
     private boolean suppressed;
     private boolean active;
+    private boolean realtimeMode;
+    private long realtimeCueUntil;
     private long captionUntil;
     private String deferredAction = "";
     private boolean permissionWindow;
@@ -70,6 +77,8 @@ final class LiveFeedback {
         windows = service.getSystemService(WindowManager.class);
         File directory = service.getFilesDir();
         response = new File(directory, "response");
+        realtimeStatus = new File(directory, "rt.status");
+        realtimeWork = new File(directory, "rt.work");
         history = new ConversationHistory(directory);
         surface = new GlowView(service);
     }
@@ -79,9 +88,10 @@ final class LiveFeedback {
         setSuppressed(hidden || permissionWindow);
         if (!reading && now >= nextRead) {
             reading = true;
-            nextRead = now + (active || RUNNING.equals(status) ? 200 : 500);
+            nextRead = now + (active || RUNNING.equals(status) || REALTIME.equals(status) ? 200 : 500);
             reader.execute(() -> {
-                String state = readStatus();
+                String state = readFirstLine(response, 48);
+                boolean working = REALTIME.equals(state) && readRealtimeWork();
                 List<ConversationHistory.Entry> entries;
                 try {
                     entries = history.read();
@@ -91,7 +101,7 @@ final class LiveFeedback {
                 List<ConversationHistory.Entry> snapshot = entries;
                 main.post(() -> {
                     reading = false;
-                    if (!closed) accept(state, snapshot, SystemClock.uptimeMillis());
+                    if (!closed) accept(state, working, snapshot, SystemClock.uptimeMillis());
                 });
             });
         }
@@ -139,8 +149,14 @@ final class LiveFeedback {
     }
 
     private boolean readyForCue(long now) {
-        if (closed || suppressed || (!active && !RUNNING.equals(status))) return false;
-        if (!active) begin(now);
+        if (closed || suppressed) return false;
+        if (REALTIME.equals(status) || VoiceSessionService.isRealtimeActive()) {
+            realtimeCueUntil = now + WORK_PULSE_MS;
+            if (!active) beginRealtime(now);
+        } else if (!active) {
+            if (!RUNNING.equals(status)) return false;
+            begin(now);
+        }
         render(now);
         return attached;
     }
@@ -153,10 +169,10 @@ final class LiveFeedback {
         surface.clear();
     }
 
-    private String readStatus() {
-        try (BufferedReader input = Files.newBufferedReader(response.toPath(), StandardCharsets.UTF_8)) {
+    private static String readFirstLine(File file, int limit) {
+        try (BufferedReader input = Files.newBufferedReader(file.toPath(), StandardCharsets.UTF_8)) {
             StringBuilder line = new StringBuilder();
-            for (int count = 0; count < 48; count++) {
+            for (int count = 0; count < limit; count++) {
                 int value = input.read();
                 if (value < 0 || value == '\n') return line.toString().trim();
                 line.append((char) value);
@@ -169,14 +185,59 @@ final class LiveFeedback {
         }
     }
 
-    private void accept(String state, List<ConversationHistory.Entry> entries, long now) {
+    private boolean readRealtimeWork() {
+        String session = readFirstLine(realtimeStatus, 128);
+        String work = readFirstLine(realtimeWork, 128);
+        return realtimeWorkIsCurrent(session, work, System.currentTimeMillis() - realtimeWork.lastModified());
+    }
+
+    static boolean realtimeWorkIsCurrent(String session, String work, long age) {
+        if (session == null || work == null || age < 0) return false;
+        int split = session.indexOf(' ');
+        if (split <= 0) return false;
+        String state = session.substring(split + 1);
+        if (!"CONNECTING".equals(state) && !"READY".equals(state)) return false;
+        String prefix = session.substring(0, split + 1);
+        return (age < WORK_LEASE_MS && work.equals(prefix + "RUNNING"))
+                || (age < WORK_PULSE_MS && work.equals(prefix + "PULSE"));
+    }
+
+    private void accept(String state, boolean working, List<ConversationHistory.Entry> entries, long now) {
         if (state == null) return;
         List<ConversationHistory.Entry> next = entries == null ? displayedHistory : entries;
         guide.update(state, next);
-        if (status == null) {
-            // If the service reconnects mid-task, wait for new activity instead of replaying old captions.
+        if (REALTIME.equals(state) || (realtimeMode && "STOPPING".equals(state))) {
+            if (!realtimeMode && active) {
+                active = false;
+                surface.clear();
+            }
+            realtimeMode = true;
+            boolean showEdge = working || now < realtimeCueUntil;
+            if (showEdge && !active) {
+                beginRealtime(now);
+            } else if (!showEdge && active) {
+                active = false;
+                surface.finishEdge(now);
+            }
             status = state;
             displayedHistory = next;
+            render(now);
+            return;
+        }
+        if (realtimeMode) {
+            realtimeMode = false;
+            realtimeCueUntil = 0;
+            active = false;
+            surface.clear();
+        }
+        if (status == null) {
+            // A reconnect can show the active edge without replaying an old caption.
+            status = state;
+            displayedHistory = next;
+            if (RUNNING.equals(state)) {
+                begin(now);
+                render(now);
+            }
             return;
         }
         if (!active) {
@@ -214,6 +275,12 @@ final class LiveFeedback {
     private void begin(long now) {
         active = true;
         surface.begin(local("正在执行任务…", "Running task…"), now);
+    }
+
+    private void beginRealtime(long now) {
+        realtimeMode = true;
+        active = true;
+        surface.begin("", now);
     }
 
     private String newestPublic(List<ConversationHistory.Entry> entries, List<ConversationHistory.Entry> previous, long now) {
@@ -329,6 +396,7 @@ final class LiveFeedback {
         private SweepGradient gradient;
         private LinearGradient panelGradient;
         private boolean animated = ValueAnimator.areAnimatorsEnabled();
+        private boolean edgeOnly;
         private String caption = "";
         private String lineOne = "";
         private float pillWidth, targetWidth;
@@ -382,9 +450,11 @@ final class LiveFeedback {
         void begin(String value, long now) {
             started = now;
             finished = -1;
+            edgeOnly = value.isEmpty();
             clearGestures();
             caption = "";
-            caption(value, now);
+            if (edgeOnly) invalidate();
+            else caption(value, now);
         }
 
         void caption(String value, long now) {
@@ -402,11 +472,18 @@ final class LiveFeedback {
             invalidate();
         }
 
+        void finishEdge(long now) {
+            finished = now;
+            invalidate();
+        }
+
         boolean visible(long now) {
+            if (edgeOnly) return finished < 0 || (animated && now - finished < FADE_MS);
             return !caption.isEmpty() && (finished < 0 || now - finished < HOLD_MS + (animated ? FADE_MS : 0));
         }
 
         void clear() {
+            edgeOnly = false;
             caption = "";
             clearGestures();
         }
@@ -454,7 +531,7 @@ final class LiveFeedback {
             float fade = finished < 0 || !animated ? 1 : 1 - unit((now - finished - HOLD_MS) / (float) FADE_MS);
             float entrance = animated ? unit((now - started) / 240f) : 1;
             float edgeFade = finished < 0 ? entrance
-                    : animated ? entrance * (1 - unit((now - finished) / 1000f)) : 0;
+                    : animated ? entrance * (1 - unit((now - finished) / (float) (edgeOnly ? FADE_MS : 1000))) : 0;
             drawEdge(canvas, now, edgeFade);
             long nextCueExpiry = drawGestures(canvas, now, fade);
             drawPill(canvas, now, fade * entrance);
@@ -564,7 +641,7 @@ final class LiveFeedback {
             // during a session. Keep this full-screen overlay for gesture/edge
             // cues only, avoiding a second top island (including while the
             // capsule is in its first layout pass).
-            if (alpha <= 0 || VoiceSessionService.isRunning()
+            if (edgeOnly || alpha <= 0 || VoiceSessionService.isRunning()
                     || FloatingSessionControls.feedbackTopInsetPx() > 0) return;
             float delta = targetWidth - pillWidth;
             pillWidth = !animated || Math.abs(delta) < 0.8f ? targetWidth : pillWidth + delta * 0.25f;

@@ -32,7 +32,8 @@ def verify(g):
             for server in data.get("result", {}).get("data", []):
                 if server["name"] == "agentos":
                     tools = set(server.get("tools", {}))
-                    if {"screenshot", "tap", "swipe", "key", "ui_dump", "input_text", "request_approval"} <= tools:
+                    if {"screenshot", "tap", "swipe", "key", "ui_dump", "input_text", "request_approval",
+                        "run_ui_script", "annotate_screen", "end_voice_session"} <= tools:
                         print("Codex discovered", sorted(tools))
                         return
         raise RuntimeError("Codex did not discover the expected AgentOS tools")

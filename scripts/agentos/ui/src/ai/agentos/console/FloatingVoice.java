@@ -29,6 +29,7 @@ final class FloatingVoice implements RecognitionListener {
     private final Runnable timeout = () -> fail(SpeechRecognizer.ERROR_SPEECH_TIMEOUT);
     private SpeechRecognizer recognizer;
     private boolean active;
+    private boolean wakeHeld;
 
     FloatingVoice(Context context, Listener listener) {
         this.context = context;
@@ -42,6 +43,10 @@ final class FloatingVoice implements RecognitionListener {
             if (!local) {
                 fail(SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE);
                 return;
+            }
+            if (!wakeHeld) {
+                WakeWordService.beginDictation();
+                wakeHeld = true;
             }
             recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(context);
             recognizer.setRecognitionListener(this);
@@ -71,9 +76,16 @@ final class FloatingVoice implements RecognitionListener {
     void close() {
         active = false;
         main.removeCallbacks(timeout);
-        if (recognizer != null) {
-            recognizer.destroy();
-            recognizer = null;
+        try {
+            if (recognizer != null) {
+                recognizer.destroy();
+                recognizer = null;
+            }
+        } finally {
+            if (wakeHeld) {
+                wakeHeld = false;
+                WakeWordService.endDictation();
+            }
         }
     }
 

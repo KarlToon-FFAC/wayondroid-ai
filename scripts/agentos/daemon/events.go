@@ -192,6 +192,12 @@ func guestToolLabel(name string) string {
 		return "点击界面"
 	case "input_text":
 		return "写入文本"
+	case "run_ui_script":
+		return "执行屏幕自动化"
+	case "annotate_screen":
+		return "标注屏幕"
+	case "end_voice_session":
+		return "结束语音会话"
 	case "swipe":
 		return "滑动界面"
 	case "key":

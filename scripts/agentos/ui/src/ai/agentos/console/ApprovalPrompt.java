@@ -44,6 +44,16 @@ final class ApprovalPrompt {
     private String answeredId = "";
     private boolean closed;
 
+    static boolean allowAll(Context context) {
+        return context.getSharedPreferences("action_approval", Context.MODE_PRIVATE)
+                .getBoolean("allow_all", false);
+    }
+
+    static void configure(Context context, boolean enabled) {
+        context.getSharedPreferences("action_approval", Context.MODE_PRIVATE)
+                .edit().putBoolean("allow_all", enabled).apply();
+    }
+
     ApprovalPrompt(AccessibilityService context) {
         this.context = context;
         window = context.getSystemService(WindowManager.class);
@@ -73,6 +83,10 @@ final class ApprovalPrompt {
         }
         if (alreadyAnswered(pending)) {
             dismiss();
+            return true;
+        }
+        if (canDisplay && allowAll(context)) {
+            respond(pending, true);
             return true;
         }
         if (canDisplay && !pending.matches(displayed)) {

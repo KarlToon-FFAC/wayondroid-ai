@@ -141,8 +141,8 @@ public final class SettingsActivity extends Activity {
         );
         addDivider(modeCard);
         TextView pttNote = label(
-                local("提示：长按悬浮球始终直接进入「按住说话」模式，不改变此默认设置。",
-                        "Tip: Long-pressing the floating ball always enters Push-to-Talk without changing this default."),
+                local("开启云端语音后，长按悬浮球直接用 ChatGPT 对话。松开即关麦，保留会话接收回复，再次按住继续说。",
+                        "With cloud voice on, hold the ball to talk to ChatGPT. Release to close the mic while keeping the session open for replies."),
                 12, MUTED, false);
         pttNote.setPadding(dp(16), dp(10), dp(16), dp(12));
         modeCard.addView(pttNote, new LinearLayout.LayoutParams(-1, -2));
@@ -158,12 +158,30 @@ public final class SettingsActivity extends Activity {
                         "Sends microphone audio to ChatGPT during voice sessions. Disabling ends any active realtime session."),
                 config.cloudRealtimeVoice,
                 (button, checked) -> {
+                    if (!checked && WakeWordService.enabled(this)) WakeWordService.configure(this,false);
                     config = AgentOsConfig.setCloudRealtimeVoice(this, checked);
                     toast(checked
                             ? local("已开启 ChatGPT 云端实时语音", "Cloud realtime voice enabled")
                             : local("已关闭 ChatGPT 云端实时语音", "Cloud realtime voice disabled"));
+                    refreshPreservingScroll();
                 }
         );
+        if (config.cloudRealtimeVoice) {
+            addDivider(voiceCard);
+            addSwitchRow(voiceCard, local("后台唤醒 · 你好多多", "Wake word · 你好多多"),
+                    local("开启后持续在内嵌系统本地监听，占用麦克风并显示通知。听到「你好多多」才发起云端通话，通话结束后恢复本地监听。",
+                            "Listens locally with a microphone notification. Saying 你好多多 starts a cloud call. Local listening resumes after the call."),
+                    WakeWordService.enabled(this),(button, checked) -> {
+                        if (checked && !wakePermissions()) {
+                            requestPermissions(android.os.Build.VERSION.SDK_INT >= 33
+                                    ? new String[]{Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS}
+                                    : new String[]{Manifest.permission.RECORD_AUDIO}, 702);
+                        } else {
+                            if (!WakeWordService.configure(this,checked)) toast(local("未能更改唤醒设置", "Could not update wake word"));
+                            refreshPreservingScroll();
+                        }
+                    });
+        }
         addDivider(voiceCard);
 
         TextView speechTitle = label(local("语音播报模式", "Speech broadcast mode"), 13, AZURE, true);
@@ -208,6 +226,30 @@ public final class SettingsActivity extends Activity {
         previewWrap.addView(previewBtn, new LinearLayout.LayoutParams(-2, dp(38)));
         voiceCard.addView(previewWrap, new LinearLayout.LayoutParams(-1, -2));
         content.addView(voiceCard, new LinearLayout.LayoutParams(-1, -2));
+
+        addSectionHeader(content, local("操作审批", "Action approvals"), 18);
+        LinearLayout approvals = card();
+        boolean system = (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0;
+        boolean background = checkSelfPermission("android.permission.START_ACTIVITIES_FROM_BACKGROUND")
+                == PackageManager.PERMISSION_GRANTED
+                && checkSelfPermission("android.permission.START_FOREGROUND_SERVICES_FROM_BACKGROUND")
+                == PackageManager.PERMISSION_GRANTED;
+        String scope = !system ? local("普通应用", "Regular app")
+                : background ? local("内嵌系统特权应用 · 已允许后台启动", "Guest system app · Background launch granted")
+                : local("内嵌系统应用 · 后台权限不完整", "Guest system app · Background access limited");
+        TextView access = label(scope, 13, AZURE, true);
+        access.setPadding(dp(16), dp(12), dp(16), dp(12));
+        approvals.addView(access, new LinearLayout.LayoutParams(-1, -2));
+        addDivider(approvals);
+        addSwitchRow(approvals, local("允许一切", "Allow all"),
+                local("自动批准 AgentOS 的操作请求，包括发送、删除等敏感操作。仅在信任当前任务时开启。Android 系统授权仍需手动确认。",
+                        "Automatically approve AgentOS requests, including sending or deleting data. Use only for trusted tasks. Android system permissions stay manual."),
+                ApprovalPrompt.allowAll(this), (button, checked) -> {
+                    ApprovalPrompt.configure(this, checked);
+                    toast(checked ? local("已开启自动审批", "Automatic approvals on")
+                            : local("已恢复逐次审批", "Manual approvals restored"));
+                });
+        content.addView(approvals, new LinearLayout.LayoutParams(-1, -2));
 
         // Section 3: Interface & Interaction
         addSectionHeader(content, local("界面与交互", "Interface & Interaction"), 18);
@@ -288,6 +330,20 @@ public final class SettingsActivity extends Activity {
         setContentView(root);
         if (restoreScrollY > 0) {
             scroll.post(() -> scroll.scrollTo(0, restoreScrollY));
+        }
+    }
+
+    private boolean wakePermissions() {
+        return checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED
+                && (android.os.Build.VERSION.SDK_INT<33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED);
+    }
+
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] grants) {
+        super.onRequestPermissionsResult(request,permissions,grants);
+        if (request==702) {
+            if (!wakePermissions() || !WakeWordService.configure(this,true))
+                toast(local("后台唤醒需要麦克风和通知权限", "Wake word requires microphone and notifications"));
+            refreshPreservingScroll();
         }
     }
 

@@ -30,6 +30,7 @@ public final class VoiceCaptureActivity extends Activity implements RecognitionL
     private TextView status;
     private boolean english;
     private boolean reported;
+    private boolean wakeHeld;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -79,6 +80,10 @@ public final class VoiceCaptureActivity extends Activity implements RecognitionL
             return;
         }
         try {
+            if (!wakeHeld) {
+                WakeWordService.beginDictation();
+                wakeHeld = true;
+            }
             recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(this);
             recognizer.setRecognitionListener(this);
             Intent request = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
@@ -136,15 +141,30 @@ public final class VoiceCaptureActivity extends Activity implements RecognitionL
     }
 
     @Override protected void onDestroy() {
-        if (recognizer != null) recognizer.destroy();
+        closeRecognizer();
         if (!reported && receiver != null) sendResult(CANCELLED, "");
         super.onDestroy();
     }
 
     private void complete(int outcome, String text) {
         if (reported) return;
+        closeRecognizer();
         sendResult(outcome, text);
         finish();
+    }
+
+    private void closeRecognizer() {
+        try {
+            if (recognizer != null) {
+                recognizer.destroy();
+                recognizer = null;
+            }
+        } finally {
+            if (wakeHeld) {
+                wakeHeld = false;
+                WakeWordService.endDictation();
+            }
+        }
     }
 
     private void sendResult(int outcome, String text) {

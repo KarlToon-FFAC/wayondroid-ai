@@ -55,8 +55,9 @@ public final class FloatingButtonTouchStateMachineTest {
     private static void pttModeHoldUnmutesAndReleaseFinishesAndMutes() {
         FloatingButtonTouchStateMachine sm = new FloatingButtonTouchStateMachine(16f);
         check(sm.onDown(100f, 200f, 2000L, true, true, true)
-                == FloatingButtonTouchStateMachine.DownAction.PTT_PRESS, "PTT mode down immediately opens mic");
-        check(sm.isPttHolding(), "should be holding PTT");
+                == FloatingButtonTouchStateMachine.DownAction.SCHEDULE_PTT_PRESS, "PTT mode down arms qualification");
+        check(!sm.isPttHolding() && !sm.onPttPressTimeout(2219L), "press too short to open mic");
+        check(sm.onPttPressTimeout(2220L) && sm.isPttHolding(), "qualified hold should open PTT");
         check(sm.onUp(2450L) == FloatingButtonTouchStateMachine.UpAction.PTT_RELEASE_FINISH,
                 "release after speaking should finish utterance and mute");
         check(!sm.isPttHolding() && !sm.isPressed(), "must be muted/idle after release");
@@ -65,16 +66,18 @@ public final class FloatingButtonTouchStateMachineTest {
     private static void pttModeQuickTapCancelsAndOpensMenu() {
         FloatingButtonTouchStateMachine sm = new FloatingButtonTouchStateMachine(16f);
         check(sm.onDown(100f, 200f, 2000L, true, true, true)
-                == FloatingButtonTouchStateMachine.DownAction.PTT_PRESS, "down presses PTT");
-        check(sm.onUp(2090L) == FloatingButtonTouchStateMachine.UpAction.PTT_CANCEL_AND_TAP,
-                "quick tap in PTT mode should mute/discard and open menu");
+                == FloatingButtonTouchStateMachine.DownAction.SCHEDULE_PTT_PRESS, "down arms PTT");
+        check(sm.onUp(2090L) == FloatingButtonTouchStateMachine.UpAction.TAP,
+                "quick tap in PTT mode should open menu without starting mic");
+        check(!sm.onPttPressTimeout(2220L), "late timer after tap cannot open mic");
     }
 
     private static void pttModeEarlyDragCancelsPttAndStartsDrag() {
         FloatingButtonTouchStateMachine sm = new FloatingButtonTouchStateMachine(16f);
         sm.onDown(100f, 200f, 2000L, true, true, true);
-        check(sm.onMove(130f, 200f, 2080L) == FloatingButtonTouchStateMachine.MoveAction.CANCEL_PTT_AND_START_DRAG,
-                "early drag past touchSlop cancels PTT and starts dragging");
+        check(sm.onMove(130f, 200f, 2080L) == FloatingButtonTouchStateMachine.MoveAction.START_DRAG,
+                "early drag past touchSlop starts dragging without opening mic");
+        check(!sm.onPttPressTimeout(2220L), "delayed timer after drag cannot open mic");
         check(!sm.isPttHolding() && sm.isMoved(), "no longer holding PTT, now dragging");
         check(sm.onUp(2300L) == FloatingButtonTouchStateMachine.UpAction.SNAP_DRAG, "up snaps dragged ball");
     }
@@ -82,6 +85,7 @@ public final class FloatingButtonTouchStateMachineTest {
     private static void pttModeLateJitterDoesNotAbortSpeaking() {
         FloatingButtonTouchStateMachine sm = new FloatingButtonTouchStateMachine(16f);
         sm.onDown(100f, 200f, 2000L, true, true, true);
+        check(sm.onPttPressTimeout(2220L), "held press must qualify before testing jitter");
         check(sm.onMove(130f, 210f, 2300L) == FloatingButtonTouchStateMachine.MoveAction.NONE,
                 "jitter after lock window must not abort PTT speaking");
         check(sm.isPttHolding(), "still holding PTT");
@@ -92,17 +96,20 @@ public final class FloatingButtonTouchStateMachineTest {
     private static void pttModeCancelPointerDownAndResetAlwaysMute() {
         FloatingButtonTouchStateMachine sm = new FloatingButtonTouchStateMachine(16f);
         sm.onDown(100f, 200f, 3000L, true, true, true);
+        check(sm.onPttPressTimeout(3220L), "hold qualified before cancel");
         check(sm.onCancel() == FloatingButtonTouchStateMachine.CancelAction.PTT_CANCEL,
                 "ACTION_CANCEL must mute PTT");
         check(!sm.isPttHolding(), "cleared after cancel");
 
         sm.onDown(100f, 200f, 4000L, true, true, true);
+        check(sm.onPttPressTimeout(4220L), "hold qualified before multi-touch");
         check(sm.onPointerDown(), "multi-touch pointer down must mute PTT");
         check(!sm.isPttHolding(), "cleared after pointer down");
         check(sm.onUp(4500L) == FloatingButtonTouchStateMachine.UpAction.CONSUMED_LONG_PRESS,
                 "up after pointer cancel must not tap");
 
         sm.onDown(100f, 200f, 5000L, true, true, true);
+        check(sm.onPttPressTimeout(5220L), "hold qualified before reset");
         check(sm.reset(), "reset during PTT must signal mute");
         check(!sm.reset(), "second reset is no-op");
     }
@@ -180,11 +187,12 @@ public final class FloatingButtonTouchStateMachineTest {
 
         // During active PTT hold, cancelPttHold mutes and prevents accidental tap
         check(sm.onDown(100f, 200f, 11000L, true, true, true)
-                == FloatingButtonTouchStateMachine.DownAction.PTT_PRESS,
-                "PTT press active");
+                == FloatingButtonTouchStateMachine.DownAction.SCHEDULE_PTT_PRESS,
+                "PTT press armed");
+        check(sm.onPttPressTimeout(11220L), "PTT press active");
         check(sm.cancelPttHold(), "cancelPttHold must signal mute when PTT holding");
         check(!sm.isPttHolding(), "PTT holding cleared");
-        check(sm.onUp(11200L) == FloatingButtonTouchStateMachine.UpAction.CONSUMED_LONG_PRESS,
+        check(sm.onUp(11300L) == FloatingButtonTouchStateMachine.UpAction.CONSUMED_LONG_PRESS,
                 "release after forced PTT cancel must not trigger tap");
     }
 

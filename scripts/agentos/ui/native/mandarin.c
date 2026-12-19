@@ -5,6 +5,7 @@
 #define JNI(name) Java_ai_agentos_console_MandarinStream_##name
 static void *(*model_new)(const char*);
 static void *(*recognizer_new)(void*,float);
+static void *(*recognizer_new_grm)(void*,float,const char*);
 static void (*release_recognizer)(void*);
 static int (*feed)(void*,const short*,int);
 static const char *(*result)(void*), *(*partial)(void*), *(*last_result)(void*);
@@ -14,6 +15,7 @@ JNIEXPORT jlong JNICALL JNI(load)(JNIEnv *e,jclass c,jstring path) {
     if (!lib) return 0;
     model_new=dlsym(lib,"vosk_model_new");
     recognizer_new=dlsym(lib,"vosk_recognizer_new");
+    recognizer_new_grm=dlsym(lib,"vosk_recognizer_new_grm");
     release_recognizer=dlsym(lib,"vosk_recognizer_free");
     feed=dlsym(lib,"vosk_recognizer_accept_waveform_s");
     result=dlsym(lib,"vosk_recognizer_result");
@@ -30,6 +32,13 @@ JNIEXPORT jlong JNICALL JNI(load)(JNIEnv *e,jclass c,jstring path) {
 }
 JNIEXPORT jlong JNICALL JNI(open)(JNIEnv *e,jclass c,jlong m) {
     return (jlong)(intptr_t)recognizer_new((void*)(intptr_t)m,16000.f);
+}
+JNIEXPORT jlong JNICALL JNI(openWake)(JNIEnv *e,jclass c,jlong m) {
+    // Keep an unknown-word alternative so arbitrary speech can be rejected.
+    const char *grammar = "[\"你好 多多\",\"你好 多 多\",\"[unk]\"]";
+    return recognizer_new_grm
+        ? (jlong)(intptr_t)recognizer_new_grm((void*)(intptr_t)m,16000.f,grammar)
+        : 0;
 }
 JNIEXPORT jstring JNICALL JNI(decode)(JNIEnv *e,jclass c,jlong handle,jshortArray a,jint n) {
     void *r=(void*)(intptr_t)handle;

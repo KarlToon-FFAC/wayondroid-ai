@@ -13,6 +13,7 @@ import org.json.JSONObject;
 import java.io.*;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -21,11 +22,14 @@ import java.util.zip.ZipInputStream;
 final class MandarinStream {
     private static final ExecutorService WORK = Executors.newSingleThreadExecutor();
     private static final ExecutorService RAW_WORK = Executors.newSingleThreadExecutor();
+    private static final ReentrantLock MICROPHONE = new ReentrantLock();
     private static long model;
     private static final String DIR = "vosk-model-small-cn-0.22";
     private final Context context;
     private final FloatingVoice.Listener sink;
     private final RealtimeAudio realtime;
+    private final boolean wakeOnly;
+    private final long microphoneGeneration;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Object audioLock = new Object();
     private AudioRecord recording;
@@ -34,13 +38,24 @@ final class MandarinStream {
 
     private static native long load(String path);
     private static native long open(long model);
+    private static native long openWake(long model);
     private static native String decode(long handle, short[] pcm, int count);
     private static native void release(long handle);
 
     MandarinStream(Context context, FloatingVoice.Listener sink, RealtimeAudio realtime) {
+        this(context, sink, realtime, false);
+    }
+
+    static MandarinStream forWakeWord(Context context, FloatingVoice.Listener sink) {
+        return new MandarinStream(context, sink, null, true);
+    }
+
+    private MandarinStream(Context context, FloatingVoice.Listener sink, RealtimeAudio realtime, boolean wakeOnly) {
         this.context = context.getApplicationContext();
         this.sink = sink;
         this.realtime = realtime;
+        this.wakeOnly = wakeOnly;
+        microphoneGeneration = realtime == null ? 0 : realtime.microphoneGeneration();
     }
 
     void start() { (realtime == null ? WORK : RAW_WORK).execute(this::capture); }
@@ -107,14 +122,22 @@ final class MandarinStream {
         AcousticEchoCanceler echoCanceler = null;
         long decoder = 0;
         boolean failed = false;
+        boolean microphoneHeld = false;
         try {
             if (closed) return;
             if (realtime == null) {
                 prepare();
                 if (closed) return;
-                decoder = open(model);
+                if (wakeOnly) {
+                    try { decoder = openWake(model); }
+                    catch (UnsatisfiedLinkError oldSpeechBundle) { decoder = 0; }
+                }
+                if (decoder == 0) decoder = open(model);
                 if (decoder == 0) throw new IOException("No recognizer");
             }
+            MICROPHONE.lockInterruptibly();
+            microphoneHeld = true;
+            if (closed) return;
             int min = AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT);
             int bufferSize = Math.max(min, 32000);
@@ -147,7 +170,16 @@ final class MandarinStream {
                 if (n <= 0) throw new IOException("Audio input stopped");
                 if (realtime != null) {
                     long firstTime = System.nanoTime() - (long) n * 1_000_000_000L / 16_000;
-                    realtime.accept(samples, n, firstTime, echoCanceler != null);
+                    realtime.accept(samples, n, firstTime, echoCanceler != null, microphoneGeneration);
+                }
+                if (wakeOnly) {
+                    String data = decode(decoder, samples, n);
+                    if (data == null) throw new IOException("Audio decode failed");
+                    String text = new JSONObject(data).optString("text", "");
+                    if (!text.isEmpty() && WakeWordService.matches(text)) {
+                        post(() -> sink.onResult(WakeWordService.PHRASE));
+                    }
+                    continue;
                 }
                 double sum = 0;
                 for (int i = 0; i < n; ++i) sum += (double) samples[i] * samples[i];
@@ -183,10 +215,14 @@ final class MandarinStream {
                 failed = true;
             }
         } finally {
-            synchronized (audioLock) {
-                recording = null;
-                if (echoCanceler != null) echoCanceler.release();
-                if (audio != null) audio.release();
+            try {
+                synchronized (audioLock) {
+                    recording = null;
+                    if (echoCanceler != null) echoCanceler.release();
+                    if (audio != null) audio.release();
+                }
+            } finally {
+                if (microphoneHeld) MICROPHONE.unlock();
             }
             if (decoder != 0) {
                 try {

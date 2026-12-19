@@ -79,6 +79,7 @@ final class RealtimeAudio {
     private volatile boolean started;
     private volatile boolean stopped;
     private volatile boolean muted;
+    private volatile long microphoneGeneration;
     private volatile PlaybackSetting requestedPlayback;
     private volatile boolean holdingReply;
     private volatile long replyInterruptibleUntil;
@@ -174,18 +175,23 @@ final class RealtimeAudio {
     }
 
     void setMuted(boolean value) {
-        synchronized (captureLock) { muted = value; }
+        synchronized (captureLock) {
+            if (muted != value) microphoneGeneration++;
+            muted = value;
+        }
     }
 
-    void accept(short[] samples, int count, long firstTimeNs, boolean platformEchoCancellation) {
-        if (!stopped && !muted) {
+    long microphoneGeneration() { return microphoneGeneration; }
+
+    void accept(short[] samples, int count, long firstTimeNs, boolean platformEchoCancellation, long generation) {
+        if (!stopped && !muted && generation == microphoneGeneration) {
             boolean interruptible = expectsPlayback() && !holdingReply && !bargeRequested.get()
                     && SystemClock.elapsedRealtime() < replyInterruptibleUntil;
             if (echoProcessor.process(samples, count, firstTimeNs, outputAudible(), interruptible,
-                    !platformEchoCancellation)) requestLocalBarge();
+                    !platformEchoCancellation) && !muted && generation == microphoneGeneration) requestLocalBarge();
         }
         synchronized (captureLock) {
-            if (stopped || muted || capture == null || inputFailed) return;
+            if (stopped || muted || generation != microphoneGeneration || capture == null || inputFailed) return;
             int bytes = count * 2;
             if (bytes > captureBytes.length || bytes > MAX_INPUT - sentBytes) {
                 inputFailed = true;

@@ -20,3 +20,9 @@ approval_mode = "approve"
 
 [mcp_servers.agentos.tools.request_approval]
 approval_mode = "approve"
+[mcp_servers.agentos.tools.run_ui_script]
+approval_mode = "approve"
+[mcp_servers.agentos.tools.annotate_screen]
+approval_mode = "approve"
+[mcp_servers.agentos.tools.end_voice_session]
+approval_mode = "approve"

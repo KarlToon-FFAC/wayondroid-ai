@@ -180,7 +180,13 @@ func handle(ctx context.Context, message []byte, guest guest, initialized *bool)
 			break
 		}
 		var data content
-		if tool.Name == "request_approval" {
+		if tool.Name == "end_voice_session" {
+			data, err = guest.endVoice(ctx)
+		} else if tool.Name == "run_ui_script" {
+			data, err = guest.runScript(ctx, args)
+		} else if tool.Name == "annotate_screen" {
+			data, err = guest.annotate(ctx, args)
+		} else if tool.Name == "request_approval" {
 			data, err = guest.requestApproval(ctx, args.operation)
 		} else if tool.Name == "input_text" {
 			data, err = guest.callWithText(ctx, params.Name, args.numbers, args.text)
@@ -199,6 +205,8 @@ func handle(ctx context.Context, message []byte, guest guest, initialized *bool)
 }
 
 type argumentSchema struct {
+	Items     any    `json:"items,omitempty"`
+	MaxItems  int    `json:"maxItems,omitempty"`
 	Type      string `json:"type"`
 	Minimum   *int   `json:"minimum,omitempty"`
 	Maximum   *int   `json:"maximum,omitempty"`
@@ -238,6 +246,8 @@ func swipeArguments() map[string]argumentSchema {
 }
 
 var tools = []toolDefinition{
+	{"end_voice_session", "End the current AgentOS voice conversation and release the microphone only when the user intends to end the call. Do not use for questions, quotations, negation, muting, interrupting a reply or stopping an unrelated task. This must be the final action of the call.", inputSchema{Type: "object", Properties: map[string]argumentSchema{}}},
+	scriptTool(), annotationTool(),
 	{"ui_dump", "Inspect the current Android accessibility tree for labels, control IDs and screen bounds. Returns a labeled view hierarchy fallback if accessibility is unavailable.",
 		inputSchema{Type: "object", Properties: map[string]argumentSchema{}}},
 	{"screenshot", "Observe the current Android screen as a PNG. Use directly for video frames, images, canvas, layout or other visual evidence, or to complement accessibility data.",
@@ -264,6 +274,7 @@ func findTool(name string) *toolDefinition {
 }
 
 type parsedArguments struct {
+	list      json.RawMessage
 	numbers   map[string]int
 	operation string
 	text      string
@@ -284,6 +295,14 @@ func (tool *toolDefinition) parseArguments(raw json.RawMessage) (parsedArguments
 		rule, exists := tool.InputSchema.Properties[name]
 		if !exists {
 			return parsedArguments{}, fmt.Errorf("unknown argument %q", name)
+		}
+		if rule.Type == "array" {
+			var list []json.RawMessage
+			if json.Unmarshal(rawValue, &list) != nil || list == nil || len(list) > rule.MaxItems {
+				return parsedArguments{}, fmt.Errorf("invalid %s array", name)
+			}
+			arguments.list = rawValue
+			continue
 		}
 		if rule.Type == "string" {
 			var value string

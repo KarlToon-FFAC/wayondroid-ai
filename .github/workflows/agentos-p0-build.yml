@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/agentos-p0-build.yml'
       - 'app/**'
+      - 'gpu/**'
       - 'tawcroot/**'
       - 'rom/**'
       - 'scripts/**'
@@ -15,6 +16,11 @@ on:
       - 'gradle.properties'
       - 'gradlew'
   workflow_dispatch:
+    inputs:
+      gpu:
+        description: Bundle experimental arm64 GfxStream libraries
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -25,7 +31,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build rootless software-rendering APKs (voice + debug + AgentOS)
+    name: Build rootless APKs (voice + debug + AgentOS)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -70,6 +76,26 @@ jobs:
             echo "RELEASE_TAG=$RELEASE_TAG"
           } >> "$GITHUB_ENV"
           echo "versionCode=$VERSION_CODE versionName=$VERSION_NAME releaseTag=$RELEASE_TAG"
+
+      - name: Build optional Adreno GPU backend
+        if: inputs.gpu
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y ninja-build flex bison glslang-tools pkg-config
+          python3 -m venv "$RUNNER_TEMP/gpu-venv"
+          source "$RUNNER_TEMP/gpu-venv/bin/activate"
+          pip install meson==1.12.1 mako pyyaml packaging ply
+          rustup target add aarch64-linux-android
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'ndk;27.3.13750724'
+          sdk="$RUNNER_TEMP/gpu-sdk"
+          mkdir -p "$sdk/ndk"
+          ln -s "$ANDROID_HOME/ndk/27.3.13750724" "$sdk/ndk/android-ndk-r27d"
+          ANDROID_HOME="$sdk" bash scripts/gpu/build-gpu.sh
+          for lib in gfxstream_backend vine_vk_gfxstream vine_kumquat c++_shared; do
+            test -s "app/src/main/jniLibs/arm64-v8a/lib$lib.so"
+          done
+          echo 'GPU_BACKEND=experimental arm64 GfxStream' >> "$GITHUB_ENV"
 
       - name: Decode voice signing keystore
         env:
@@ -241,7 +267,7 @@ jobs:
             echo "agentos_vosk_bundled=${AGENTOS_VOSK_BUNDLED:-false}"
             echo "agentos_signing_cert_sha256=$AGENTOS_SIGNING_SHA256"
             echo "variant=voice+debug"
-            echo "gpu_backend=not prebuilt; software-rendering baseline"
+            echo "gpu_backend=${GPU_BACKEND:-software rendering only}"
             echo "guest_rom=not included; import an arm64-only Android 13 .vrom separately"
             echo "workflow_run=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           } > dist/BUILD_INFO.txt
@@ -333,7 +359,7 @@ jobs:
             if [[ -s dist/AGENTOS_DELTA_SUMMARY.md ]]; then
               cat dist/AGENTOS_DELTA_SUMMARY.md
             fi
-            printf '\nSoftware-rendering baseline; GPU libraries and Guest ROM are not included.\n'
+            printf '\nGraphics: %s. Guest ROM is not included.\n' "$(read_info gpu_backend)"
           } > dist/RELEASE_NOTES.md
           release_assets=(
             dist/wayondroid-ai-p0-voice.apk

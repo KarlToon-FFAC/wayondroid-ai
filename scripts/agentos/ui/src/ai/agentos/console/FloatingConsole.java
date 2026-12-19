@@ -763,7 +763,7 @@ final class FloatingConsole {
     }
 
     void openVoiceSession() {
-        openVoiceSession(false);
+        openVoiceSession(false, false);
     }
 
     enum VoiceLaunchPlan {
@@ -787,7 +787,7 @@ final class FloatingConsole {
         return VoiceLaunchPlan.START_SERVICE_DIRECT;
     }
 
-    void openVoiceSession(boolean forcePushToTalk) {
+    private void openVoiceSession(boolean forcePushToTalk, boolean firstHold) {
         dismissPanel(false);
         boolean recordAudioGranted = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO)
                 == PackageManager.PERMISSION_GRANTED;
@@ -804,11 +804,14 @@ final class FloatingConsole {
                 needsNotificationPrompt);
         switch (plan) {
             case SWITCH_TO_PTT:
-                VoiceSessionService.beginPushToTalk(context);
-                notifyUser(label("已切换为按住说话模式 · 按住悬浮球开麦", "Switched to Push-to-Talk · Hold ball to speak"));
+                if (!startPushToTalk(firstHold)) {
+                    notifyUser(label("已切换为按住说话模式 · 按住悬浮球开麦", "Switched to Push-to-Talk · Hold ball to speak"));
+                }
                 return;
             case ALREADY_PTT:
-                notifyUser(label("当前为按住说话模式 · 按住悬浮球开麦", "Push-to-Talk active · Hold ball to speak"));
+                if (!firstHold || !startPushToTalk(true)) {
+                    notifyUser(label("当前为按住说话模式 · 按住悬浮球开麦", "Push-to-Talk active · Hold ball to speak"));
+                }
                 return;
             case RESUME_OR_UNMUTE_ACTIVE:
                 if (VoiceSessionService.isMuted()) VoiceSessionService.toggleMute(context);
@@ -835,7 +838,9 @@ final class FloatingConsole {
             } else if (VoiceSessionService.isRunning()) {
                 if (forcePushToTalk && VoiceSessionService.isPushToTalkMode()) {
                     clearVoiceLaunchProbe();
-                    notifyUser(label("已开启按住说话模式 · 按住悬浮球开麦", "Push-to-Talk active · Hold ball to speak"));
+                    if (!VoiceSessionService.isPushToTalkHolding()) {
+                        notifyUser(label("已开启按住说话模式 · 按住悬浮球开麦", "Push-to-Talk active · Hold ball to speak"));
+                    }
                 } else if (!detail.startsWith("正在连接语音识别服务")) {
                     // Once the recognizer is listening, later completion or a manual end cannot trigger a fallback.
                     clearVoiceLaunchProbe();
@@ -849,13 +854,25 @@ final class FloatingConsole {
         };
         VoiceSessionService.addListener(voiceLaunchProbe);
         try {
-            if (forcePushToTalk) VoiceSessionService.beginPushToTalk(context);
+            if (forcePushToTalk) startPushToTalk(firstHold);
             else VoiceSessionService.begin(context);
             main.postDelayed(voiceLaunchExpiry, 3800);
         } catch (SecurityException | IllegalStateException ignored) {
+            ballDrag.cancelPttHoldOnly();
             clearVoiceLaunchProbe();
             launchVoiceTrampoline(forcePushToTalk);
         }
+    }
+
+    private boolean startPushToTalk(boolean firstHold) {
+        boolean cloud = VoiceSessionService.isRunning()
+                ? VoiceSessionService.isRealtimeActive() : RealtimeAudio.enabled(context);
+        if (firstHold && cloud && ballDrag.beginPttFromLongPress()) {
+            VoiceSessionService.beginPushToTalkHolding(context);
+            return true;
+        }
+        VoiceSessionService.beginPushToTalk(context);
+        return false;
     }
 
     private void launchVoicePermissionActivity(boolean forcePushToTalk) {
@@ -964,6 +981,7 @@ final class FloatingConsole {
     private void updateBall() {
         if (ball == null) return;
         boolean visible = !closed && !suppressed && !permissionActivityOpen && prompt == null;
+        if (!visible && ballDrag.isPressed()) ballDrag.cancelHold();
         boolean changed = ballHost.getVisibility() != (visible ? View.VISIBLE : View.GONE);
         ballHost.setVisibility(visible ? View.VISIBLE : View.GONE);
         if (changed || !visible) {
@@ -1163,6 +1181,7 @@ final class FloatingConsole {
     private final class BallDrag implements View.OnTouchListener {
         private final FloatingButtonTouchStateMachine state;
         private final Runnable hold = this::onLongPressHold;
+        private final Runnable pttPress = this::onPttPressTimeout;
         private float originX;
         private float originY;
         private int fromX;
@@ -1176,6 +1195,17 @@ final class FloatingConsole {
             if (state.onLongPressTimeout() && canLongPressToEnterPtt()) enterPushToTalkMode();
         }
 
+        private void onPttPressTimeout() {
+            if (!VoiceSessionService.isPushToTalkMode() || !canHoldToListen() || panel != null) {
+                cancelPttHoldOnly();
+                return;
+            }
+            if (state.onPttPressTimeout(SystemClock.uptimeMillis())) {
+                if (ball != null) ball.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                VoiceSessionService.pressPushToTalk(context);
+            }
+        }
+
         private void enterPushToTalkMode() {
             clearVoiceLaunchProbe();
             dismissPanel(false);
@@ -1186,12 +1216,15 @@ final class FloatingConsole {
                 ball.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS,
                         HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
             }
-            openVoiceSession(true);
+            openVoiceSession(true, true);
         }
 
         boolean isPressed() { return state.isPressed(); }
 
+        boolean beginPttFromLongPress() { return state.beginPttFromLongPress(); }
+
         void cancelPttHoldOnly() {
+            main.removeCallbacks(pttPress);
             if (state.cancelPttHold()) {
                 VoiceSessionService.releasePushToTalk(context, true);
             }
@@ -1199,6 +1232,7 @@ final class FloatingConsole {
 
         void cancelHold() {
             main.removeCallbacks(hold);
+            main.removeCallbacks(pttPress);
             if (state.reset()) {
                 VoiceSessionService.releasePushToTalk(context, true);
             }
@@ -1224,21 +1258,17 @@ final class FloatingConsole {
                             originX, originY, now, canLongPress, pttActive, canHold);
                     if (downAction == FloatingButtonTouchStateMachine.DownAction.SCHEDULE_LONG_PRESS) {
                         main.postDelayed(hold, PUSH_TO_TALK_HOLD_MS);
-                    } else if (downAction == FloatingButtonTouchStateMachine.DownAction.PTT_PRESS) {
-                        if (ball != null) ball.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-                        VoiceSessionService.pressPushToTalk(context);
+                    } else if (downAction == FloatingButtonTouchStateMachine.DownAction.SCHEDULE_PTT_PRESS) {
+                        main.postDelayed(pttPress, FloatingButtonTouchStateMachine.PTT_PRESS_MS);
                     }
                     return true;
                 case MotionEvent.ACTION_MOVE: {
                     FloatingButtonTouchStateMachine.MoveAction moveAction = state.onMove(
                             event.getRawX(), event.getRawY(), now);
                     if (moveAction == FloatingButtonTouchStateMachine.MoveAction.NONE) return true;
-                    if (moveAction == FloatingButtonTouchStateMachine.MoveAction.CANCEL_PTT_AND_START_DRAG) {
-                        VoiceSessionService.releasePushToTalk(context, true);
-                    }
-                    if (moveAction == FloatingButtonTouchStateMachine.MoveAction.START_DRAG
-                            || moveAction == FloatingButtonTouchStateMachine.MoveAction.CANCEL_PTT_AND_START_DRAG) {
+                    if (moveAction == FloatingButtonTouchStateMachine.MoveAction.START_DRAG) {
                         main.removeCallbacks(hold);
+                        main.removeCallbacks(pttPress);
                         dismissPanel(false);
                         main.removeCallbacks(idle);
                         main.removeCallbacks(tuck);
@@ -1257,20 +1287,18 @@ final class FloatingConsole {
                 }
                 case MotionEvent.ACTION_POINTER_DOWN:
                     main.removeCallbacks(hold);
+                    main.removeCallbacks(pttPress);
                     if (state.onPointerDown()) {
                         VoiceSessionService.releasePushToTalk(context, true);
                     }
                     return true;
                 case MotionEvent.ACTION_UP: {
                     main.removeCallbacks(hold);
+                    main.removeCallbacks(pttPress);
                     FloatingButtonTouchStateMachine.UpAction upAction = state.onUp(now);
                     switch (upAction) {
                         case PTT_RELEASE_FINISH:
                             VoiceSessionService.releasePushToTalk(context, false);
-                            break;
-                        case PTT_CANCEL_AND_TAP:
-                            VoiceSessionService.releasePushToTalk(context, true);
-                            view.performClick();
                             break;
                         case SNAP_DRAG:
                             snapBall();
@@ -1288,6 +1316,7 @@ final class FloatingConsole {
                 }
                 case MotionEvent.ACTION_CANCEL: {
                     main.removeCallbacks(hold);
+                    main.removeCallbacks(pttPress);
                     FloatingButtonTouchStateMachine.CancelAction cancelAction = state.onCancel();
                     if (cancelAction == FloatingButtonTouchStateMachine.CancelAction.PTT_CANCEL) {
                         VoiceSessionService.releasePushToTalk(context, true);

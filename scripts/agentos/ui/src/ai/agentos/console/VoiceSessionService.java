@@ -62,7 +62,7 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
     private static final AudioAttributes REPLY_AUDIO = new AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build();
     private static final Set<Runnable> LISTENERS = new LinkedHashSet<>();
-    private static final CaptureStarts STARTS = new CaptureStarts();
+    private static final VoiceCaptureStarts STARTS = new VoiceCaptureStarts();
     private static VoiceSessionService service;
     private static boolean running;
     private static boolean holdToTalk;
@@ -85,6 +85,13 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
     private final Runnable listen = this::listen;
     private final Runnable flush = this::flush;
     private final Runnable watchReceipt = this::watchReceipt;
+    private final Runnable checkVoiceEnd = this::checkVoiceEnd;
+    private final Runnable pollVoiceEnd = new Runnable() {
+        @Override public void run() {
+            checkVoiceEnd();
+            if (VoiceSessionService.this.active) main.postDelayed(this, 1000);
+        }
+    };
     private final Runnable refreshRealtimeCaption = this::refreshRealtimeCaption;
     private final Runnable systemFinalize = () -> finishDrain("");
     private final Runnable deliveryTimeout = () -> finishDelivery("送达未确认，请重试");
@@ -114,6 +121,8 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
     private volatile boolean acceptingInstructions;
     private int submissionEpoch;
     private AgentFiles files;
+    private VoiceEndInbox voiceEndInbox;
+    private WakeWordService wakeWord;
     private File approval;
     private File receiptFile;
     private FileObserver taskStatusObserver;
@@ -195,8 +204,16 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
         requestStart(context, false, true);
     }
 
+    /** Starts cloud PTT with a qualified press that may end before Android starts the service. */
+    static void beginPushToTalkHolding(Context context) {
+        STARTS.pressPtt();
+        requestStart(context, false, true);
+        if (isPushToTalkMode() && isRealtimeActive()) service.setPushToTalkHolding(true, false);
+    }
+
     public static void pressPushToTalk(Context context) {
         if (!running || !pushToTalkMode) return;
+        STARTS.pressPtt();
         if (service != null && Looper.myLooper() == Looper.getMainLooper()) {
             service.setPushToTalkHolding(true, false);
         } else {
@@ -205,6 +222,7 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
     }
 
     public static void releasePushToTalk(Context context, boolean discard) {
+        STARTS.releasePtt();
         if (!running || !pushToTalkMode) return;
         if (service != null && Looper.myLooper() == Looper.getMainLooper()) {
             service.setPushToTalkHolding(false, discard);
@@ -232,11 +250,13 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
         }
         int generation = STARTS.request(hold);
         String action = hold ? START_HOLD : pttMode ? START_PTT : START;
+        if (service != null) service.wakeWord.pause();
         try {
             context.startForegroundService(new Intent(context, VoiceSessionService.class)
                     .setAction(action).putExtra(START_GENERATION, generation));
         } catch (RuntimeException failed) {
             STARTS.cancel();
+            if (service != null && !service.active) service.restoreWakeWord();
             throw failed;
         }
     }
@@ -271,9 +291,11 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
         super.onCreate();
         service = this;
         files = new AgentFiles(getFilesDir());
+        voiceEndInbox = new VoiceEndInbox(getFilesDir().toPath());
         approval = new File(getFilesDir(), "approval.request");
         receiptFile = new File(getFilesDir(), "voice-receipt.json");
         notifications = getSystemService(NotificationManager.class);
+        wakeWord = new WakeWordService(this);
         audio = getSystemService(AudioManager.class);
         audio.registerAudioDeviceCallback(routeChanges, main);
         NotificationChannel channel = new NotificationChannel(CHANNEL, "AgentOS 语音会话", NotificationManager.IMPORTANCE_LOW);
@@ -284,23 +306,35 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         latestStartId = startId;
         String action = intent == null ? "" : intent.getAction();
-        if (START.equals(action) || START_HOLD.equals(action) || START_PTT.equals(action)) {
+        if (WakeWordService.ENABLE.equals(action) || (intent == null && WakeWordService.enabled(this))) {
+            if (!WakeWordService.enabled(this)) {
+                stopWakeWord();
+            } else if (!wakeWord.arm()) {
+                pauseWakeWordWithNotice("本地唤醒未能启动。点击重试");
+            } else if (!active) {
+                restoreWakeWord();
+            }
+        } else if (WakeWordService.DISABLE.equals(action)) {
+            stopWakeWord();
+        } else if (START.equals(action) || START_HOLD.equals(action) || START_PTT.equals(action)) {
             boolean hold = START_HOLD.equals(action);
             boolean pttMode = START_PTT.equals(action);
             if (STARTS.accepts(intent.getIntExtra(START_GENERATION, -1), hold)) {
-                if (!running) startSession(hold, pttMode);
+                if (!running) startSession(hold, pttMode, false);
                 else if (pttMode && !pushToTalkMode) switchToPushToTalk();
                 else if (hold && !holdToTalk) switchToHold();
             } else if (!running) {
                 // Finish Android's foreground-start handshake even if the user
                 // released before onStartCommand. Do not start recognition.
-                promoteForeground();
-                stopForeground(STOP_FOREGROUND_REMOVE);
-                if (!active) stopSelf(startId);
+                if (active || !restoreWakeWord()) {
+                    promoteForeground();
+                    if (!wakeWord.isArmed()) stopForeground(STOP_FOREGROUND_REMOVE);
+                    if (!active) stopSelf(startId);
+                }
             }
-        } else if (running && PTT_PRESS.equals(action) && pushToTalkMode) setPushToTalkHolding(true, false);
-        else if (running && PTT_RELEASE.equals(action) && pushToTalkMode) setPushToTalkHolding(false, false);
-        else if (running && PTT_CANCEL.equals(action) && pushToTalkMode) setPushToTalkHolding(false, true);
+        } else if (running && PTT_PRESS.equals(action) && pushToTalkMode && STARTS.hasPttPress()) setPushToTalkHolding(true, false);
+        else if (running && PTT_RELEASE.equals(action) && pushToTalkMode && !STARTS.hasPttPress()) setPushToTalkHolding(false, false);
+        else if (running && PTT_CANCEL.equals(action) && pushToTalkMode && !STARTS.hasPttPress()) setPushToTalkHolding(false, true);
         else if (running && MUTE.equals(action) && !holdToTalk && !pushToTalkMode) setMuted(!muted);
         else if (running && SPEAKER.equals(action) && !holdToTalk && realtime == null) setSpeaker(!speaker);
         else if (running && INTERRUPT.equals(action)) {
@@ -308,13 +342,14 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
             else endSpeech();
         }
         else if (active && END.equals(action)) end(this);
-        else if (!active) stopSelf(startId);
-        return START_NOT_STICKY;
+        else if (!active && !wakeWord.isArmed()) stopSelf(startId);
+        return wakeWord.isArmed() ? START_STICKY : START_NOT_STICKY;
     }
 
     @Override public IBinder onBind(Intent intent) { return null; }
 
     @Override public void onDestroy() {
+        wakeWord.close();
         if (active) release("语音会话已结束");
         if (service == this) service = null;
         audio.unregisterAudioDeviceCallback(routeChanges);
@@ -339,7 +374,55 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
         }
     };
 
-    private void startSession(boolean hold, boolean pttMode) {
+    static void disableWakeWord() {
+        if (service != null) service.stopWakeWord();
+    }
+
+    static void pauseWakeForDictation() {
+        if (service != null) service.wakeWord.pause();
+    }
+
+    static void resumeWakeAfterDictation() {
+        if (service != null && !service.active) service.restoreWakeWord();
+    }
+
+    void stopWakeWord() {
+        wakeWord.disarm();
+        if (!active) {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+            stopSelf(latestStartId);
+        }
+    }
+
+    void pauseWakeWordWithNotice(String detail) {
+        wakeWord.close();
+        if (!active) {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+            stopSelf(latestStartId);
+        }
+        WakeWordService.showResumeNotification(this, detail);
+    }
+
+    void startWakeConversation() {
+        if (!active && !running && wakeWord.isArmed()) startSession(false, false, true);
+    }
+
+    private boolean restoreWakeWord() {
+        if (!wakeWord.isArmed()) return false;
+        if (!WakeWordService.available(this) || !promoteForeground(wakeWord.waitingNotification())) {
+            pauseWakeWordWithNotice("本地唤醒未能恢复。点击重试");
+            return false;
+        }
+        wakeWord.resume();
+        return true;
+    }
+
+    private void startSession(boolean hold, boolean pttMode, boolean fromWakeWord) {
+        wakeWord.pause();
+        if (fromWakeWord && !WakeWordService.available(this)) {
+            pauseWakeWordWithNotice("本地唤醒未能继续。点击重试");
+            return;
+        }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             finish("请先允许 AgentOS 使用麦克风", true);
             return;
@@ -348,6 +431,7 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
             finish("无法启动语音会话。请在内嵌系统的前台打开 AgentOS，并检查麦克风授权。", true);
             return;
         }
+        voiceEndInbox.arm(System.currentTimeMillis());
         active = true;
         acceptingInstructions = true;
         running = true;
@@ -355,7 +439,7 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
         pushToTalkMode = pttMode;
         pttHolding = false;
         muted = pttMode;
-        if (!hold && RealtimeAudio.enabled(this)) {
+        if (!hold && (fromWakeWord || RealtimeAudio.enabled(this))) {
             realtime = RealtimeAudio.begin(getFilesDir(), SpeechGuide.mode(this) > 0, this);
             if (realtime == null) {
                 finish("上一次云端实时语音仍在结束，请稍后再试", true);
@@ -381,17 +465,24 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
                 ? (realtime == null ? "按住说话 · 麦克风已静音" : "按住说话 · 正在连接云端语音（已静音）")
                 : realtime == null ? (hold ? "本地收音 · 按住说话" : "正在连接语音识别服务…")
                 : "正在连接 ChatGPT 云端实时语音…");
-        if (!muted) scheduleListening(0);
+        if (pttMode && realtime != null && STARTS.hasPttPress()) setPushToTalkHolding(true, false);
+        else if (!muted) scheduleListening(0);
         startTaskStatusWatch();
+        main.removeCallbacks(pollVoiceEnd);
+        if (active) pollVoiceEnd.run();
         if (running) notifications.notify(NOTIFICATION_ID, notification());
     }
 
     private boolean promoteForeground() {
+        return promoteForeground(notification());
+    }
+
+    private boolean promoteForeground(Notification message) {
         try {
             if (Build.VERSION.SDK_INT >= 30) {
-                startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+                startForeground(NOTIFICATION_ID, message, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
             } else {
-                startForeground(NOTIFICATION_ID, notification());
+                startForeground(NOTIFICATION_ID, message);
             }
             return true;
         } catch (SecurityException | IllegalStateException denied) {
@@ -404,19 +495,16 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
         pushToTalkMode = true;
         pttHolding = false;
         muted = true;
-        if (realtime != null) {
-            realtime.setMuted(true);
-        } else if (!drainingRecognition) {
-            closeRecognition();
-            clearListeningFeedback();
-        }
+        if (realtime != null) realtime.setMuted(true);
+        if (!drainingRecognition) closeRecognition();
+        clearListeningFeedback();
         heartbeat.run();
         setStatus("按住说话 · 麦克风已静音");
         notifications.notify(NOTIFICATION_ID, notification());
     }
 
     private void setPushToTalkHolding(boolean holding, boolean discard) {
-        if (!running || !pushToTalkMode) return;
+        if (!running || !pushToTalkMode || holding && !STARTS.hasPttPress()) return;
         if (holding) {
             if (pttHolding && !muted) return;
             pttHolding = true;
@@ -425,7 +513,7 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
             if (realtime != null) realtime.setMuted(false);
             heartbeat.run();
             setStatus(realtime != null ? "云端语音 · 按住说话中" : "按住说话 · 正在收音");
-            if (realtime == null) scheduleListening(0);
+            scheduleListening(0);
             notifications.notify(NOTIFICATION_ID, notification());
             return;
         }
@@ -434,6 +522,8 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
         muted = true;
         if (realtime != null) {
             realtime.setMuted(true);
+            closeRecognition();
+            clearListeningFeedback();
             heartbeat.run();
             setStatus("按住说话 · 麦克风已静音");
             notifications.notify(NOTIFICATION_ID, notification());
@@ -469,6 +559,9 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
         boolean retainCapture = !wasRealtime && !muted && !speaking && !drainingRecognition;
         boolean wasSpeaking = speaking;
         holdToTalk = true;
+        pushToTalkMode = false;
+        pttHolding = false;
+        STARTS.releasePtt();
         SpeechGuide.stopPlayback();
         if (speaker) setSpeaker(false);
         if (!retainCapture && !drainingRecognition) {
@@ -574,7 +667,7 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
             }
         }
         if (!active) return;
-        stopForeground(STOP_FOREGROUND_REMOVE);
+        if (!wakeWord.isArmed()) stopForeground(STOP_FOREGROUND_REMOVE);
         setStatus("松手，收音已结束");
         extendDeliveryDeadline();
         completeHandoff();
@@ -599,10 +692,15 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
                 FileObserver.MOVED_TO | FileObserver.CLOSE_WRITE) {
             @Override public void onEvent(int event, String path) {
                 if ("response".equals(path)) main.post(VoiceSessionService.this::checkTaskStatus);
+                else if ("voice.end".equals(path)) main.post(checkVoiceEnd);
             }
         };
         taskStatusObserver.startWatching();
         checkTaskStatus();
+    }
+
+    private void checkVoiceEnd() {
+        if (active && voiceEndInbox.take()) end(this);
     }
 
     private String readTaskStatus() {
@@ -690,7 +788,8 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
     }
 
     private void listen() {
-        if (!running || muted || drainingRecognition || recognizer != null || localStream != null) return;
+        if (!running || muted || (pushToTalkMode && !STARTS.hasPttPress())
+                || drainingRecognition || recognizer != null || localStream != null) return;
         if (realtime == null && RealtimeAudio.outputAudible()) {
             scheduleListening(40);
             return;
@@ -957,7 +1056,7 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
         if (!active || running) return;
         receipt = detail;
         release(detail, true);
-        stopSelf(latestStartId);
+        if (!wakeWord.isArmed()) stopSelf(latestStartId);
     }
 
     private void reportReceipt(String id, String feedback) {
@@ -980,31 +1079,6 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
         final String id = UUID.randomUUID().toString();
         final String text;
         Instruction(String text) { this.text = text; }
-    }
-
-    static final class CaptureStarts {
-        private int generation;
-        private boolean held;
-
-        int request(boolean hold) {
-            held = hold;
-            return ++generation;
-        }
-
-        boolean accepts(int token, boolean hold) {
-            return token == generation && hold == held;
-        }
-
-        boolean releaseHold() {
-            if (!held) return false;
-            cancel();
-            return true;
-        }
-
-        void cancel() {
-            held = false;
-            generation++;
-        }
     }
 
     private void setSpeaker(boolean enabled) {
@@ -1162,7 +1236,7 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
                     .setStyle(new Notification.BigTextStyle().bigText(detail))
                     .setContentIntent(openControls()).setAutoCancel(true).build());
         }
-        stopSelf(latestStartId);
+        if (!wakeWord.isArmed()) stopSelf(latestStartId);
     }
 
     private void release(String detail) {
@@ -1170,7 +1244,11 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
     }
 
     private void release(String detail, boolean keepReceipt) {
+        STARTS.releasePtt();
         active = false;
+        voiceEndInbox.disarm();
+        main.removeCallbacks(checkVoiceEnd);
+        main.removeCallbacks(pollVoiceEnd);
         acceptingInstructions = false;
         if (holdToTalk) STARTS.cancel();
         running = false;
@@ -1203,7 +1281,7 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
         muted = false;
         speaker = false;
         speaking = false;
-        stopForeground(STOP_FOREGROUND_REMOVE);
+        if (!restoreWakeWord()) stopForeground(STOP_FOREGROUND_REMOVE);
         setStatus(detail);
     }
 
