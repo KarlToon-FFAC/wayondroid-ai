@@ -20,6 +20,12 @@ class ReleaseParserTest {
                 "size": 29000000,
                 "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "browser_download_url": "https://example.com/draft.apk"
+              },
+              {
+                "name": "wayondroid-ai-p0-voice.apk",
+                "size": 29000000,
+                "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "browser_download_url": "https://example.com/draft-voice.apk"
               }
             ]
           },
@@ -42,12 +48,18 @@ class ReleaseParserTest {
           {
             "tag_name": "p0-ba626be7b4c4-50417686119-1",
             "name": "AgentOS P0 debug ba626be7b4c4",
-            "body": "older release",
+            "body": "older release with voice + debug",
             "draft": false,
             "prerelease": true,
             "published_at": "2026-12-19T00:28:12Z",
             "html_url": "https://github.com/KarlToon-FFAC/wayondroid-ai/releases/tag/p0-ba626be7b4c4-50417686119-1",
             "assets": [
+              {
+                "name": "wayondroid-ai-p0-voice.apk",
+                "size": 28813000,
+                "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+                "browser_download_url": "https://example.com/older-voice.apk"
+              },
               {
                 "name": "wayondroid-ai-p0-debug.apk",
                 "size": 28813472,
@@ -59,7 +71,7 @@ class ReleaseParserTest {
           {
             "tag_name": "p0-aac0a5ce2530-50419888311-1",
             "name": "AgentOS P0 0.1.0-p0.7+aac0a5ce2530",
-            "body": "newest prerelease",
+            "body": "newest prerelease (debug only)",
             "draft": false,
             "prerelease": true,
             "published_at": "2026-12-19T00:45:26Z",
@@ -93,9 +105,9 @@ class ReleaseParserTest {
     """.trimIndent()
 
     @Test
-    fun selectLatestHostRelease_skipsDraftAndRomAndPicksNewestPublishedPrerelease() {
+    fun selectLatestHostRelease_skipsDraftAndRomAndPicksNewestDebugPrerelease() {
         val releases = ReleaseParser.parseReleasesJson(sampleReleasesJson)
-        val latest = ReleaseParser.selectLatestHostRelease(releases)
+        val latest = ReleaseParser.selectLatestHostRelease(releases, ReleaseParser.PACKAGE_DEBUG)
 
         assertThat(latest).isNotNull()
         assertThat(latest!!.tagName).isEqualTo("p0-aac0a5ce2530-50419888311-1")
@@ -110,27 +122,50 @@ class ReleaseParserTest {
     }
 
     @Test
-    fun parseBuildInfoAndSha256Sums_enrichesCandidate() {
+    fun selectLatestHostRelease_forVoiceSkipsDebugOnlyReleasesAndPicksVoiceApk() {
+        val releases = ReleaseParser.parseReleasesJson(sampleReleasesJson)
+        val latestVoice = ReleaseParser.selectLatestHostRelease(releases, ReleaseParser.PACKAGE_VOICE)
+
+        assertThat(latestVoice).isNotNull()
+        assertThat(latestVoice!!.tagName).isEqualTo("p0-ba626be7b4c4-50417686119-1")
+        assertThat(latestVoice.hostApkName).isEqualTo("wayondroid-ai-p0-voice.apk")
+        assertThat(latestVoice.hostApkUrl).isEqualTo("https://example.com/older-voice.apk")
+        assertThat(latestVoice.hostApkSha256)
+            .isEqualTo("1111111111111111111111111111111111111111111111111111111111111111")
+    }
+
+    @Test
+    fun selectLatestHostRelease_forVoiceReturnsNullWhenNoReleaseHasVoiceApk() {
+        val debugOnly = ReleaseParser.parseReleasesJson(sampleReleasesJson)
+            .filter { it.tagName == "p0-aac0a5ce2530-50419888311-1" }
+        assertThat(ReleaseParser.selectLatestHostRelease(debugOnly, ReleaseParser.PACKAGE_VOICE)).isNull()
+    }
+
+    @Test
+    fun parseBuildInfoAndSha256Sums_enrichesDebugAndVoiceCandidatesSeparately() {
         val buildInfo = ReleaseParser.parseBuildInfo(
             """
             source_commit=aac0a5ce2530db41bf2e911c6859a008082b5f17
             short_commit=aac0a5ce2530
-            version_code=10007
-            version_name=0.1.0-p0.7+aac0a5ce2530-debug
+            version_code=10012
+            version_name=0.1.0-p0.12+aac0a5ce2530-debug
             signing_cert_sha256=de4ef343d4039fb4038de146e5ce066364ccc52154de200263e8552a80fd4fa7
-            agentos_version_code=10007
-            agentos_version_name=0.1.0-p0.7+aac0a5ce2530
+            voice_version_name=0.1.0-p0.12+aac0a5ce2530-voice
+            voice_signing_cert_sha256=36dc7c7db8824008f60b6a9cc423033f30964b223d4bc977a980a0fc37f5aacd
+            agentos_version_code=10012
+            agentos_version_name=0.1.0-p0.12+aac0a5ce2530
             agentos_vosk_bundled=true
             """.trimIndent(),
         )
         val sums = ReleaseParser.parseSha256Sums(
             """
+            2222222222222222222222222222222222222222222222222222222222222222  wayondroid-ai-p0-voice.apk
             999e2631db51db8d687d368bbc424887290e37ba0dd34635bdc8351f3eb5b493  wayondroid-ai-p0-debug.apk
             f89df89cfa457405c4aaa1ad71824bd96fdebc004d2b2ec43060aa1f24583e0d *AgentOS.apk
             """.trimIndent(),
         )
 
-        val base = ReleaseCandidate(
+        val baseDebug = ReleaseCandidate(
             tagName = "p0-aac0a5ce2530-50419888311-1",
             title = "AgentOS P0",
             notes = "",
@@ -144,16 +179,33 @@ class ReleaseParserTest {
             agentOsApkUrl = "https://example.com/AgentOS.apk",
             agentOsApkSize = 46500000,
         )
-        val enriched = ReleaseParser.enrichCandidate(base, buildInfo, sums)
+        val enrichedDebug = ReleaseParser.enrichCandidate(baseDebug, buildInfo, sums)
 
-        assertThat(enriched.versionCode).isEqualTo(10007)
-        assertThat(enriched.versionName).isEqualTo("0.1.0-p0.7+aac0a5ce2530-debug")
-        assertThat(enriched.commitSha).isEqualTo("aac0a5ce2530")
-        assertThat(enriched.hostApkSha256)
+        assertThat(enrichedDebug.versionCode).isEqualTo(10012)
+        assertThat(enrichedDebug.versionName).isEqualTo("0.1.0-p0.12+aac0a5ce2530-debug")
+        assertThat(enrichedDebug.signingCertSha256)
+            .isEqualTo("de4ef343d4039fb4038de146e5ce066364ccc52154de200263e8552a80fd4fa7")
+        assertThat(enrichedDebug.commitSha).isEqualTo("aac0a5ce2530")
+        assertThat(enrichedDebug.hostApkSha256)
             .isEqualTo("999e2631db51db8d687d368bbc424887290e37ba0dd34635bdc8351f3eb5b493")
-        assertThat(enriched.agentOsApkSha256)
+        assertThat(enrichedDebug.agentOsApkSha256)
             .isEqualTo("f89df89cfa457405c4aaa1ad71824bd96fdebc004d2b2ec43060aa1f24583e0d")
-        assertThat(enriched.agentOsVoskBundled).isTrue()
+        assertThat(enrichedDebug.agentOsVoskBundled).isTrue()
+
+        val baseVoice = baseDebug.copy(
+            hostApkName = "wayondroid-ai-p0-voice.apk",
+            hostApkUrl = "https://example.com/newest-voice.apk",
+        )
+        val enrichedVoice = ReleaseParser.enrichCandidate(baseVoice, buildInfo, sums)
+
+        assertThat(enrichedVoice.versionCode).isEqualTo(10012)
+        assertThat(enrichedVoice.versionName).isEqualTo("0.1.0-p0.12+aac0a5ce2530-voice")
+        assertThat(enrichedVoice.signingCertSha256)
+            .isEqualTo("36dc7c7db8824008f60b6a9cc423033f30964b223d4bc977a980a0fc37f5aacd")
+        assertThat(enrichedVoice.hostApkSha256)
+            .isEqualTo("2222222222222222222222222222222222222222222222222222222222222222")
+        assertThat(enrichedVoice.agentOsApkSha256)
+            .isEqualTo("f89df89cfa457405c4aaa1ad71824bd96fdebc004d2b2ec43060aa1f24583e0d")
     }
 
     @Test

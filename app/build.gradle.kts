@@ -23,6 +23,13 @@ fun stringPropOrEnv(propName: String, envName: String): String? =
     (findProperty(propName) as? String)?.trim()?.takeIf { it.isNotEmpty() }
         ?: System.getenv(envName)?.trim()?.takeIf { it.isNotEmpty() }
 
+val voiceKeystoreFile = stringPropOrEnv("wayondroidVoiceKeystorePath", "WAYONDROID_VOICE_KEYSTORE_PATH")
+    ?.let { file(it) }
+    ?.takeIf { it.exists() }
+val voiceKeystorePassword = stringPropOrEnv("wayondroidVoiceKeystorePassword", "WAYONDROID_VOICE_KEYSTORE_PASSWORD")
+val voiceKeyAlias = stringPropOrEnv("wayondroidVoiceKeyAlias", "WAYONDROID_VOICE_KEY_ALIAS") ?: "voice"
+val hasVoiceSigning = voiceKeystoreFile != null && !voiceKeystorePassword.isNullOrEmpty()
+
 val resolvedVersionCode: Int =
     stringPropOrEnv("wayondroidVersionCode", "WAYONDROID_VERSION_CODE")?.toIntOrNull()
         ?: gitOutput("rev-list", "--count", "HEAD")?.toIntOrNull()?.let { 10000 + it }
@@ -69,6 +76,7 @@ android {
         buildConfigField("String", "RELEASE_TAG", "\"${escapeBuildConfigString(resolvedReleaseTag)}\"")
         buildConfigField("String", "GITHUB_REPO", "\"KarlToon-FFAC/wayondroid-ai\"")
         buildConfigField("String", "EXPECTED_SIGNING_SHA256", "\"de4ef343d4039fb4038de146e5ce066364ccc52154de200263e8552a80fd4fa7\"")
+        buildConfigField("String", "HOST_APK_ASSET_NAME", "\"wayondroid-ai-p0-debug.apk\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -95,6 +103,15 @@ android {
                 storePassword = "wayondroid-testkey"
                 keyAlias = "wayondroid-testkey"
                 keyPassword = "wayondroid-testkey"
+            }
+        }
+        if (hasVoiceSigning) {
+            create("voice") {
+                storeFile = voiceKeystoreFile
+                storeType = "PKCS12"
+                storePassword = voiceKeystorePassword
+                keyAlias = voiceKeyAlias
+                keyPassword = voiceKeystorePassword
             }
         }
         if (hasReleaseSigning) {
@@ -124,8 +141,24 @@ android {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
             isDebuggable = true
+            buildConfigField("String", "EXPECTED_SIGNING_SHA256", "\"de4ef343d4039fb4038de146e5ce066364ccc52154de200263e8552a80fd4fa7\"")
+            buildConfigField("String", "HOST_APK_ASSET_NAME", "\"wayondroid-ai-p0-debug.apk\"")
             if (hasTestkeySigning) {
                 signingConfig = signingConfigs.getByName("debugTestkey")
+            }
+        }
+        create("voice") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".voice"
+            versionNameSuffix = "-voice"
+            isDebuggable = true
+            matchingFallbacks += listOf("debug")
+            buildConfigField("String", "EXPECTED_SIGNING_SHA256", "\"36dc7c7db8824008f60b6a9cc423033f30964b223d4bc977a980a0fc37f5aacd\"")
+            buildConfigField("String", "HOST_APK_ASSET_NAME", "\"wayondroid-ai-p0-voice.apk\"")
+            signingConfig = when {
+                hasVoiceSigning -> signingConfigs.getByName("voice")
+                hasTestkeySigning -> signingConfigs.getByName("debugTestkey")
+                else -> signingConfig
             }
         }
     }

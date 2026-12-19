@@ -77,8 +77,11 @@ class AppUpdateManager @Inject constructor(
         runCatching {
             val rawJson = fetchText(releasesUrl, isGitHubApi = true)
             val releases = ReleaseParser.parseReleasesJson(rawJson)
-            val baseCandidate = ReleaseParser.selectLatestHostRelease(releases)
-                ?: throw IOException("未找到可安装的宿主 APK 发布版本")
+            val targetPackage = context.packageName
+            val baseCandidate = ReleaseParser.selectLatestHostRelease(releases, targetPackageName = targetPackage)
+                ?: throw IOException(
+                    "未找到匹配当前应用（${targetPackage}）的可安装发布版本（${ReleaseParser.expectedHostApkAssetName(targetPackage)}）",
+                )
 
             val buildInfo = baseCandidate.buildInfoUrl?.let { url ->
                 runCatching { ReleaseParser.parseBuildInfo(fetchText(url, isGitHubApi = false)) }.getOrNull()

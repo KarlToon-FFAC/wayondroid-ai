@@ -27,8 +27,10 @@ data class GitHubAssetDto(
 data class BuildInfoMetadata(
     val versionCode: Int? = null,
     val versionName: String? = null,
+    val voiceVersionName: String? = null,
     val commitSha: String? = null,
     val signingCertSha256: String? = null,
+    val voiceSigningCertSha256: String? = null,
     val agentOsVersionCode: Int? = null,
     val agentOsVersionName: String? = null,
     val agentOsVoskBundled: Boolean? = null,

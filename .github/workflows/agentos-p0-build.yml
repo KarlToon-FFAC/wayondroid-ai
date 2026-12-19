@@ -25,7 +25,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build rootless software-rendering APK
+    name: Build rootless software-rendering APKs (voice + debug + AgentOS)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -71,21 +71,68 @@ jobs:
           } >> "$GITHUB_ENV"
           echo "versionCode=$VERSION_CODE versionName=$VERSION_NAME releaseTag=$RELEASE_TAG"
 
+      - name: Decode voice signing keystore
+        env:
+          VOICE_KEYSTORE_B64: ${{ secrets.VOICE_KEYSTORE_B64 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${VOICE_KEYSTORE_B64:-}" ]]; then
+            echo "Missing VOICE_KEYSTORE_B64 secret" >&2
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$VOICE_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/voice.p12"
+          chmod 600 "$RUNNER_TEMP/voice.p12"
+          test -s "$RUNNER_TEMP/voice.p12"
+
+      - name: Build installable voice APK (com.hexadecinull.vineos.voice)
+        env:
+          WAYONDROID_VOICE_KEYSTORE_PATH: ${{ runner.temp }}/voice.p12
+          WAYONDROID_VOICE_KEYSTORE_PASSWORD: ${{ secrets.VOICE_KEYSTORE_PASSWORD }}
+          WAYONDROID_VOICE_KEY_ALIAS: ${{ secrets.VOICE_KEY_ALIAS }}
+        shell: bash
+        run: |
+          ./gradlew --no-daemon --stacktrace :app:assembleVoice \
+            -PwayondroidVersionCode="$VERSION_CODE" \
+            -PwayondroidVersionName="$VERSION_NAME" \
+            -PwayondroidCommitSha="$SHORT_SHA" \
+            -PwayondroidReleaseTag="$RELEASE_TAG"
+
+      - name: Clean up decoded voice keystore
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/voice.p12"
+
       - name: Build installable debug APK (fixed testkey signing)
         shell: bash
         run: |
-          ./gradlew --no-daemon --stacktrace :app:assembleDebug             -PwayondroidVersionCode="$VERSION_CODE"             -PwayondroidVersionName="$VERSION_NAME"             -PwayondroidCommitSha="$SHORT_SHA"             -PwayondroidReleaseTag="$RELEASE_TAG"
+          ./gradlew --no-daemon --stacktrace :app:assembleDebug \
+            -PwayondroidVersionCode="$VERSION_CODE" \
+            -PwayondroidVersionName="$VERSION_NAME" \
+            -PwayondroidCommitSha="$SHORT_SHA" \
+            -PwayondroidReleaseTag="$RELEASE_TAG"
 
       - name: Build Guest AgentOS.apk (fixed testkey + offline Vosk)
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p dist
-          if bash scripts/agentos/ui/build.sh             --sdk-root "$ANDROID_HOME"             --version-code "$VERSION_CODE"             --version-name "$VERSION_NAME"             --with-vosk             --vosk-workdir "$RUNNER_TEMP/agentos-vosk"             --output dist/AgentOS.apk; then
+          if bash scripts/agentos/ui/build.sh \
+            --sdk-root "$ANDROID_HOME" \
+            --version-code "$VERSION_CODE" \
+            --version-name "$VERSION_NAME" \
+            --with-vosk \
+            --vosk-workdir "$RUNNER_TEMP/agentos-vosk" \
+            --output dist/AgentOS.apk; then
             echo "AGENTOS_VOSK_BUNDLED=true" >> "$GITHUB_ENV"
           else
             echo "::warning::Vosk download/build failed, falling back to slim AgentOS.apk"
-            bash scripts/agentos/ui/build.sh               --sdk-root "$ANDROID_HOME"               --version-code "$VERSION_CODE"               --version-name "$VERSION_NAME"               --output dist/AgentOS.apk
+            bash scripts/agentos/ui/build.sh \
+              --sdk-root "$ANDROID_HOME" \
+              --version-code "$VERSION_CODE" \
+              --version-name "$VERSION_NAME" \
+              --output dist/AgentOS.apk
             echo "AGENTOS_VOSK_BUNDLED=false" >> "$GITHUB_ENV"
           fi
 
@@ -93,31 +140,57 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          apk=app/build/outputs/apk/debug/app-debug.apk
-          test -s "$apk"
+          voice_apk=app/build/outputs/apk/voice/app-voice.apk
+          debug_apk=app/build/outputs/apk/debug/app-debug.apk
+          test -s "$voice_apk"
+          test -s "$debug_apk"
           test -s dist/AgentOS.apk
           mkdir -p dist
-          unzip -l "$apk" > dist/apk-contents.txt
-          for name in vine_runtime vine_helper tawcroot binderd vine_wl; do
-            grep -Fq "lib/arm64-v8a/lib${name}.so" dist/apk-contents.txt || { echo "Missing arm64-v8a native library: $name"; exit 1; }
+
+          for candidate in "$voice_apk" "$debug_apk"; do
+            unzip -l "$candidate" > dist/apk-contents.txt
+            for name in vine_runtime vine_helper tawcroot binderd vine_wl; do
+              grep -Fq "lib/arm64-v8a/lib${name}.so" dist/apk-contents.txt || { echo "Missing arm64-v8a native library $name in $candidate"; exit 1; }
+            done
           done
+
           apksigner="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          aapt2="$(find "$ANDROID_HOME/build-tools" -type f -name aapt2 | sort -V | tail -n 1)"
           test -x "$apksigner"
-          "$apksigner" verify --verbose --print-certs "$apk" | tee dist/apksigner-host.txt
+          test -x "$aapt2"
+
+          "$aapt2" dump badging "$voice_apk" > dist/badging-voice.txt
+          grep -Fq "package: name='com.hexadecinull.vineos.voice'" dist/badging-voice.txt || { echo "Unexpected voice package name"; head -n 5 dist/badging-voice.txt; exit 1; }
+          grep -Fq "application-label:'Wayondroid Voice'" dist/badging-voice.txt || { echo "Unexpected voice application label"; grep application-label dist/badging-voice.txt || true; exit 1; }
+          grep -Fq "versionCode='$VERSION_CODE'" dist/badging-voice.txt || { echo "Unexpected voice versionCode"; head -n 5 dist/badging-voice.txt; exit 1; }
+
+          "$apksigner" verify --verbose --print-certs "$voice_apk" | tee dist/apksigner-voice.txt
+          "$apksigner" verify --verbose --print-certs "$debug_apk" | tee dist/apksigner-host.txt
           "$apksigner" verify --verbose --print-certs dist/AgentOS.apk | tee dist/apksigner-agentos.txt
+
+          VOICE_SIGNING_SHA256="$(grep -m1 'certificate SHA-256 digest:' dist/apksigner-voice.txt | awk '{print $NF}')"
           SIGNING_SHA256="$(grep -m1 'certificate SHA-256 digest:' dist/apksigner-host.txt | awk '{print $NF}')"
           AGENTOS_SIGNING_SHA256="$(grep -m1 'certificate SHA-256 digest:' dist/apksigner-agentos.txt | awk '{print $NF}')"
-          EXPECTED_SHA256="de4ef343d4039fb4038de146e5ce066364ccc52154de200263e8552a80fd4fa7"
-          if [[ "$SIGNING_SHA256" != "$EXPECTED_SHA256" ]]; then
-            echo "Host APK signing SHA-256 mismatch: got $SIGNING_SHA256 expected $EXPECTED_SHA256" >&2
+
+          EXPECTED_VOICE_SHA256="36dc7c7db8824008f60b6a9cc423033f30964b223d4bc977a980a0fc37f5aacd"
+          EXPECTED_DEBUG_SHA256="de4ef343d4039fb4038de146e5ce066364ccc52154de200263e8552a80fd4fa7"
+
+          if [[ "$VOICE_SIGNING_SHA256" != "$EXPECTED_VOICE_SHA256" ]]; then
+            echo "Voice APK signing SHA-256 mismatch: got $VOICE_SIGNING_SHA256 expected $EXPECTED_VOICE_SHA256" >&2
             exit 1
           fi
-          if [[ "$AGENTOS_SIGNING_SHA256" != "$EXPECTED_SHA256" ]]; then
-            echo "AgentOS APK signing SHA-256 mismatch: got $AGENTOS_SIGNING_SHA256 expected $EXPECTED_SHA256" >&2
+          if [[ "$SIGNING_SHA256" != "$EXPECTED_DEBUG_SHA256" ]]; then
+            echo "Debug Host APK signing SHA-256 mismatch: got $SIGNING_SHA256 expected $EXPECTED_DEBUG_SHA256" >&2
             exit 1
           fi
-          cp "$apk" dist/wayondroid-ai-p0-debug.apk
-          (cd dist && sha256sum wayondroid-ai-p0-debug.apk AgentOS.apk > SHA256SUMS.txt)
+          if [[ "$AGENTOS_SIGNING_SHA256" != "$EXPECTED_DEBUG_SHA256" ]]; then
+            echo "AgentOS APK signing SHA-256 mismatch: got $AGENTOS_SIGNING_SHA256 expected $EXPECTED_DEBUG_SHA256" >&2
+            exit 1
+          fi
+
+          cp "$voice_apk" dist/wayondroid-ai-p0-voice.apk
+          cp "$debug_apk" dist/wayondroid-ai-p0-debug.apk
+          (cd dist && sha256sum wayondroid-ai-p0-voice.apk wayondroid-ai-p0-debug.apk AgentOS.apk > SHA256SUMS.txt)
           {
             echo "source_commit=$GITHUB_SHA"
             echo "short_commit=$SHORT_SHA"
@@ -126,11 +199,14 @@ jobs:
             echo "version_name=${VERSION_NAME}-debug"
             echo "application_id=com.hexadecinull.vineos.debug"
             echo "signing_cert_sha256=$SIGNING_SHA256"
+            echo "voice_version_name=${VERSION_NAME}-voice"
+            echo "voice_application_id=com.hexadecinull.vineos.voice"
+            echo "voice_signing_cert_sha256=$VOICE_SIGNING_SHA256"
             echo "agentos_package_id=ai.agentos.console"
             echo "agentos_version_code=$VERSION_CODE"
             echo "agentos_version_name=$VERSION_NAME"
             echo "agentos_vosk_bundled=${AGENTOS_VOSK_BUNDLED:-false}"
-            echo "variant=debug"
+            echo "variant=voice+debug"
             echo "gpu_backend=not prebuilt; software-rendering baseline"
             echo "guest_rom=not included; import an arm64-only Android 13 .vrom separately"
             echo "workflow_run=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
@@ -170,23 +246,34 @@ jobs:
           read_info() { awk -F= -v k="$1" '$1==k {sub(/^[^=]*=/, ""); print; exit}' dist/BUILD_INFO.txt; }
           release_tag="$(read_info release_tag)"
           version_name="$(read_info version_name)"
+          voice_version_name="$(read_info voice_version_name)"
           version_code="$(read_info version_code)"
           short_commit="$(read_info short_commit)"
           signing_cert_sha256="$(read_info signing_cert_sha256)"
+          voice_signing_cert_sha256="$(read_info voice_signing_cert_sha256)"
           agentos_version_code="$(read_info agentos_version_code)"
           agentos_vosk_bundled="$(read_info agentos_vosk_bundled)"
           tag="${release_tag:-p0-${GITHUB_SHA:0:12}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}}"
           {
-            printf 'Installable debug APK for unrooted Android host P0A (signed with fixed public testkey for in-app upgrades).\n\n'
-            printf -- '- **Host APK**: `wayondroid-ai-p0-debug.apk` (`com.hexadecinull.vineos.debug`)\n'
-            printf -- '- **Version**: `%s` (versionCode `%s`)\n' "$version_name" "$version_code"
-            printf -- '- **Commit**: `%s`\n' "$short_commit"
-            printf -- '- **Signing Cert SHA-256**: `%s`\n' "$signing_cert_sha256"
-            printf -- '- **Guest AgentOS APK**: `AgentOS.apk` (`ai.agentos.console`, versionCode `%s`, offline Vosk bundled: `%s`)\n\n' "$agentos_version_code" "$agentos_vosk_bundled"
-            printf 'Software-rendering baseline; GPU libraries and Guest ROM are not included.\n'
+            printf 'Installable APKs for unrooted Android host P0A (includes Voice-signed in-place upgrade APK and fixed-testkey debug APK).
+
+'
+            printf -- '- **Voice Host APK (recommended for in-place upgrade)**: `wayondroid-ai-p0-voice.apk` (`com.hexadecinull.vineos.voice`, `Wayondroid Voice`, version `%s`, cert SHA-256 `%s`)
+' "$voice_version_name" "$voice_signing_cert_sha256"
+            printf -- '- **Debug Host APK**: `wayondroid-ai-p0-debug.apk` (`com.hexadecinull.vineos.debug`, version `%s`, cert SHA-256 `%s`)
+' "$version_name" "$signing_cert_sha256"
+            printf -- '- **VersionCode**: `%s`
+' "$version_code"
+            printf -- '- **Commit**: `%s`
+' "$short_commit"
+            printf -- '- **Guest AgentOS APK**: `AgentOS.apk` (`ai.agentos.console`, versionCode `%s`, offline Vosk bundled: `%s`)
+
+' "$agentos_version_code" "$agentos_vosk_bundled"
+            printf 'Software-rendering baseline; GPU libraries and Guest ROM are not included.
+'
           } > dist/RELEASE_NOTES.md
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "AgentOS P0 ${version_name}" --prerelease \
+            --title "AgentOS P0 ${version_name%-debug}" --prerelease \
             --notes-file dist/RELEASE_NOTES.md \
-            dist/wayondroid-ai-p0-debug.apk dist/AgentOS.apk dist/SHA256SUMS.txt dist/BUILD_INFO.txt
+            dist/wayondroid-ai-p0-voice.apk dist/wayondroid-ai-p0-debug.apk dist/AgentOS.apk dist/SHA256SUMS.txt dist/BUILD_INFO.txt
           echo "Release: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$tag" >> "$GITHUB_STEP_SUMMARY"

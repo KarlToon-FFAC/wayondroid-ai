@@ -3,6 +3,11 @@ package com.hexadecinull.vineos.update
 import kotlinx.serialization.json.Json
 
 object ReleaseParser {
+    const val PACKAGE_DEBUG = "com.hexadecinull.vineos.debug"
+    const val PACKAGE_VOICE = "com.hexadecinull.vineos.voice"
+    const val ASSET_DEBUG_APK = "wayondroid-ai-p0-debug.apk"
+    const val ASSET_VOICE_APK = "wayondroid-ai-p0-voice.apk"
+
     private val json = Json {
         ignoreUnknownKeys = true
         coerceInputValues = true
@@ -12,22 +17,38 @@ object ReleaseParser {
     private val sha256HexRegex = Regex("^[0-9a-fA-F]{64}$")
     private val sha256LineRegex = Regex("""^([0-9a-fA-F]{64})\s+\*?(.+)$""")
 
+    fun expectedHostApkAssetName(targetPackageName: String): String =
+        if (isVoicePackage(targetPackageName)) ASSET_VOICE_APK else ASSET_DEBUG_APK
+
+    fun isVoicePackage(packageName: String): Boolean =
+        packageName.equals(PACKAGE_VOICE, ignoreCase = true) ||
+            packageName.lowercase().endsWith(".voice")
+
     fun parseReleasesJson(rawJson: String): List<GitHubReleaseDto> =
         json.decodeFromString(rawJson)
 
-    fun selectLatestHostRelease(releases: List<GitHubReleaseDto>): ReleaseCandidate? =
-        selectHostReleases(releases).firstOrNull()
+    fun selectLatestHostRelease(
+        releases: List<GitHubReleaseDto>,
+        targetPackageName: String = PACKAGE_DEBUG,
+    ): ReleaseCandidate? =
+        selectHostReleases(releases, targetPackageName).firstOrNull()
 
-    fun selectHostReleases(releases: List<GitHubReleaseDto>): List<ReleaseCandidate> =
+    fun selectHostReleases(
+        releases: List<GitHubReleaseDto>,
+        targetPackageName: String = PACKAGE_DEBUG,
+    ): List<ReleaseCandidate> =
         releases
             .asSequence()
             .filter { !it.draft }
-            .mapNotNull { toCandidateOrNull(it) }
+            .mapNotNull { toCandidateOrNull(it, targetPackageName) }
             .sortedByDescending { it.publishedAt }
             .toList()
 
-    private fun toCandidateOrNull(release: GitHubReleaseDto): ReleaseCandidate? {
-        val hostAsset = findHostApkAsset(release.assets) ?: return null
+    private fun toCandidateOrNull(
+        release: GitHubReleaseDto,
+        targetPackageName: String,
+    ): ReleaseCandidate? {
+        val hostAsset = findHostApkAsset(release.assets, targetPackageName) ?: return null
         val agentOsAsset = release.assets.firstOrNull { isAgentOsApkName(it.name) }
         val buildInfoAsset = release.assets.firstOrNull { it.name.equals("BUILD_INFO.txt", ignoreCase = true) }
         val sha256Asset = release.assets.firstOrNull { it.name.equals("SHA256SUMS.txt", ignoreCase = true) }
@@ -54,13 +75,21 @@ object ReleaseParser {
         )
     }
 
-    private fun findHostApkAsset(assets: List<GitHubAssetDto>): GitHubAssetDto? {
+    private fun findHostApkAsset(
+        assets: List<GitHubAssetDto>,
+        targetPackageName: String,
+    ): GitHubAssetDto? {
         val apks = assets.filter { asset ->
             asset.name.endsWith(".apk", ignoreCase = true) && !isAgentOsApkName(asset.name)
         }
-        return apks.firstOrNull { it.name.equals("wayondroid-ai-p0-debug.apk", ignoreCase = true) }
-            ?: apks.firstOrNull { it.name.contains("wayondroid", ignoreCase = true) }
-            ?: apks.firstOrNull()
+        if (isVoicePackage(targetPackageName)) {
+            return apks.firstOrNull { it.name.equals(ASSET_VOICE_APK, ignoreCase = true) }
+                ?: apks.firstOrNull { it.name.contains("voice", ignoreCase = true) }
+        }
+        val nonVoiceApks = apks.filterNot { it.name.contains("voice", ignoreCase = true) }
+        return nonVoiceApks.firstOrNull { it.name.equals(ASSET_DEBUG_APK, ignoreCase = true) }
+            ?: nonVoiceApks.firstOrNull { it.name.contains("wayondroid", ignoreCase = true) }
+            ?: nonVoiceApks.firstOrNull()
     }
 
     fun isAgentOsApkName(name: String): Boolean =
@@ -84,8 +113,10 @@ object ReleaseParser {
         return BuildInfoMetadata(
             versionCode = map["version_code"]?.toIntOrNull(),
             versionName = map["version_name"],
+            voiceVersionName = map["voice_version_name"],
             commitSha = commit,
             signingCertSha256 = normalizeSha256(map["signing_cert_sha256"]),
+            voiceSigningCertSha256 = normalizeSha256(map["voice_signing_cert_sha256"]),
             agentOsVersionCode = map["agentos_version_code"]?.toIntOrNull(),
             agentOsVersionName = map["agentos_version_name"],
             agentOsVoskBundled = map["agentos_vosk_bundled"]?.let {
@@ -116,15 +147,26 @@ object ReleaseParser {
         buildInfo: BuildInfoMetadata?,
         sha256Sums: Map<String, String>,
     ): ReleaseCandidate {
+        val isVoiceAsset = candidate.hostApkName.contains("voice", ignoreCase = true)
         val hostSum = candidate.hostApkSha256 ?: sha256Sums[candidate.hostApkName]
         val agentOsSum = candidate.agentOsApkSha256 ?: candidate.agentOsApkName?.let { sha256Sums[it] }
+        val resolvedVersionName = if (isVoiceAsset) {
+            buildInfo?.voiceVersionName ?: buildInfo?.versionName ?: candidate.versionName
+        } else {
+            buildInfo?.versionName ?: candidate.versionName
+        }
+        val resolvedSigningCert = if (isVoiceAsset) {
+            buildInfo?.voiceSigningCertSha256 ?: candidate.signingCertSha256
+        } else {
+            buildInfo?.signingCertSha256 ?: candidate.signingCertSha256
+        }
         return candidate.copy(
             hostApkSha256 = hostSum,
             agentOsApkSha256 = agentOsSum,
             versionCode = buildInfo?.versionCode ?: candidate.versionCode,
-            versionName = buildInfo?.versionName ?: candidate.versionName,
+            versionName = resolvedVersionName,
             commitSha = buildInfo?.commitSha ?: candidate.commitSha,
-            signingCertSha256 = buildInfo?.signingCertSha256 ?: candidate.signingCertSha256,
+            signingCertSha256 = resolvedSigningCert,
             agentOsVersionCode = buildInfo?.agentOsVersionCode ?: candidate.agentOsVersionCode,
             agentOsVersionName = buildInfo?.agentOsVersionName ?: candidate.agentOsVersionName,
             agentOsVoskBundled = buildInfo?.agentOsVoskBundled ?: candidate.agentOsVoskBundled,
@@ -171,19 +213,13 @@ object ReleaseParser {
             .removePrefix("SHA256:")
             .replace(":", "")
             .trim()
-            .lowercase()
-        return cleaned.takeIf { sha256HexRegex.matches(it) }
+        return if (sha256HexRegex.matches(cleaned)) cleaned.lowercase() else null
     }
 
-    fun verifySha256(actualHex: String, expectedHex: String): Boolean {
-        val a = normalizeSha256(actualHex) ?: return false
-        val b = normalizeSha256(expectedHex) ?: return false
-        return a == b
-    }
-
-    fun shortFingerprint(sha256Hex: String?): String {
-        val normalized = normalizeSha256(sha256Hex) ?: return "未知"
-        return normalized.take(8).uppercase()
+    fun verifySha256(actualHex: String?, expectedHex: String?): Boolean {
+        val actual = normalizeSha256(actualHex) ?: return false
+        val expected = normalizeSha256(expectedHex) ?: return false
+        return actual == expected
     }
 
     fun checkSignatureCompatibility(
@@ -193,12 +229,7 @@ object ReleaseParser {
         apkCertSha256Set: Set<String>,
     ): SignatureCheckResult {
         if (apkPackageName.isNullOrBlank()) {
-            return SignatureCheckResult.InvalidApk("无法解析安装包信息，文件可能已损坏")
-        }
-        val normalizedInstalled = installedCertSha256Set.mapNotNull { normalizeSha256(it) }.toSet()
-        val normalizedApk = apkCertSha256Set.mapNotNull { normalizeSha256(it) }.toSet()
-        if (normalizedApk.isEmpty()) {
-            return SignatureCheckResult.InvalidApk("无法读取安装包签名证书")
+            return SignatureCheckResult.InvalidApk("无法解析安装包信息（APK 已损坏或格式异常）")
         }
         if (apkPackageName != installedPackageName) {
             return SignatureCheckResult.PackageNameMismatch(
@@ -206,11 +237,16 @@ object ReleaseParser {
                 apkPackageName = apkPackageName,
             )
         }
-        val common = normalizedInstalled.intersect(normalizedApk).firstOrNull()
-        if (common != null) {
+        val normalizedInstalled = installedCertSha256Set.mapNotNull { normalizeSha256(it) }.toSet()
+        val normalizedApk = apkCertSha256Set.mapNotNull { normalizeSha256(it) }.toSet()
+        if (normalizedApk.isEmpty()) {
+            return SignatureCheckResult.InvalidApk("无法读取目标 APK 签名证书")
+        }
+        val matched = normalizedInstalled.intersect(normalizedApk).firstOrNull()
+        if (matched != null) {
             return SignatureCheckResult.Compatible(
                 packageName = apkPackageName,
-                certSha256 = common,
+                certSha256 = matched,
             )
         }
         return SignatureCheckResult.SignatureMismatch(
@@ -220,9 +256,15 @@ object ReleaseParser {
         )
     }
 
-    private fun normalizeCommit(sha: String?): String =
-        sha?.trim()?.lowercase()?.takeIf { it.isNotEmpty() && it != "unknown" }.orEmpty()
+    fun shortFingerprint(sha256: String?): String =
+        normalizeSha256(sha256)?.take(8)?.uppercase() ?: "UNKNOWN"
 
-    private fun commitsMatch(a: String, b: String): Boolean =
-        a == b || a.startsWith(b) || b.startsWith(a)
+    private fun normalizeCommit(sha: String?): String =
+        sha?.trim()?.lowercase()?.filter { it in '0'..'9' || it in 'a'..'f' }.orEmpty()
+
+    private fun commitsMatch(a: String, b: String): Boolean {
+        val minLen = minOf(a.length, b.length)
+        if (minLen < 7) return a == b
+        return a.take(minLen) == b.take(minLen)
+    }
 }
