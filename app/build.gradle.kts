@@ -7,6 +7,43 @@ if (hasReleaseSigning) {
     keystorePropertiesFile.inputStream().use { keystoreProperties.load(it) }
 }
 
+val testkeyFile = file("signing/wayondroid-testkey.jks")
+val hasTestkeySigning = testkeyFile.exists()
+
+fun gitOutput(vararg args: String): String? = runCatching {
+    val proc = ProcessBuilder(listOf("git") + args)
+        .directory(rootProject.projectDir)
+        .redirectErrorStream(true)
+        .start()
+    val out = proc.inputStream.bufferedReader().readText().trim()
+    if (proc.waitFor() == 0 && out.isNotEmpty()) out else null
+}.getOrNull()
+
+fun stringPropOrEnv(propName: String, envName: String): String? =
+    (findProperty(propName) as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        ?: System.getenv(envName)?.trim()?.takeIf { it.isNotEmpty() }
+
+val resolvedVersionCode: Int =
+    stringPropOrEnv("wayondroidVersionCode", "WAYONDROID_VERSION_CODE")?.toIntOrNull()
+        ?: gitOutput("rev-list", "--count", "HEAD")?.toIntOrNull()?.let { 10000 + it }
+        ?: 10001
+
+val resolvedCommitSha: String =
+    stringPropOrEnv("wayondroidCommitSha", "WAYONDROID_COMMIT_SHA")
+        ?: gitOutput("rev-parse", "--short=12", "HEAD")
+        ?: "unknown"
+
+val resolvedVersionName: String =
+    stringPropOrEnv("wayondroidVersionName", "WAYONDROID_VERSION_NAME")
+        ?: "0.1.0-alpha"
+
+val resolvedReleaseTag: String =
+    stringPropOrEnv("wayondroidReleaseTag", "WAYONDROID_RELEASE_TAG")
+        ?: ""
+
+fun escapeBuildConfigString(value: String): String =
+    value.replace("\\", "\\\\").replace("\"", "\\\"")
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -25,8 +62,13 @@ android {
         applicationId = "com.hexadecinull.vineos"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0-alpha"
+        versionCode = resolvedVersionCode
+        versionName = resolvedVersionName
+
+        buildConfigField("String", "GIT_COMMIT_SHA", "\"${escapeBuildConfigString(resolvedCommitSha)}\"")
+        buildConfigField("String", "RELEASE_TAG", "\"${escapeBuildConfigString(resolvedReleaseTag)}\"")
+        buildConfigField("String", "GITHUB_REPO", "\"KarlToon-FFAC/wayondroid-ai\"")
+        buildConfigField("String", "EXPECTED_SIGNING_SHA256", "\"de4ef343d4039fb4038de146e5ce066364ccc52154de200263e8552a80fd4fa7\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -47,6 +89,14 @@ android {
     }
 
     signingConfigs {
+        if (hasTestkeySigning) {
+            create("debugTestkey") {
+                storeFile = testkeyFile
+                storePassword = "wayondroid-testkey"
+                keyAlias = "wayondroid-testkey"
+                keyPassword = "wayondroid-testkey"
+            }
+        }
         if (hasReleaseSigning) {
             create("release") {
                 storeFile = file(keystoreProperties.getProperty("storeFile"))
@@ -74,6 +124,9 @@ android {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
             isDebuggable = true
+            if (hasTestkeySigning) {
+                signingConfig = signingConfigs.getByName("debugTestkey")
+            }
         }
     }
 

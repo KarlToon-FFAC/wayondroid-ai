@@ -101,6 +101,8 @@ $RECYCLE.BIN/
 # NEVER commit signing keys or secrets to git.
 *.jks
 *.keystore
+# Public AOSP-style testkey committed intentionally so debug/pre-release APKs share one cert for in-app updates
+!app/signing/wayondroid-testkey.jks
 keystore.properties
 google-services.json
 *.p12

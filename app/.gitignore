@@ -11,6 +11,7 @@
 # Local keystore or signing config a developer might drop in this module.
 *.jks
 *.keystore
+!signing/wayondroid-testkey.jks
 keystore.properties
 
 # Loose APK/AAB someone built and forgot to move to Downloads.
