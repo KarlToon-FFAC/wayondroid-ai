@@ -40,7 +40,6 @@ import android.view.animation.DecelerateInterpolator;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
-import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -58,20 +57,16 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 final class FloatingConsole {
-    private static final int PANEL = 0xf509173b;
-    private static final int TILE = 0x362f8cff;
-    private static final int INK = 0xfff0f8ff;
-    private static final int MUTED = 0xffb4d6ff;
-    private static final int ACCENT = 0xff87eaff;
-    private static final int DANGER = 0xffffb0a8;
-    private static final int BALL_TOP = 0xff17479d;
-    private static final int BALL_BOTTOM = 0xff061439;
     private static final long FADE_DELAY_MS = 4_000;
     private static final long TUCK_DELAY_MS = 2_300;
     private static final long PUSH_TO_TALK_HOLD_MS = 350;
     private static final int GLASS_INK = 0xff24334e;
+    private static final int GLASS_MUTED = 0xff5f7490;
     private static final int GLASS_ICON = 0xff385471;
+    private static final int GLASS_ACCENT = 0xff2456bc;
+    private static final int GLASS_ULTRAFAST = 0xff5240d8;
     private static final int GLASS_STOP = 0xff8b405c;
+    private static final int GLASS_ON_PRIMARY = 0xffffffff;
 
     private final AccessibilityService context;
     private final WindowManager window;
@@ -158,17 +153,35 @@ final class FloatingConsole {
         readings.setOrientation(LinearLayout.VERTICAL);
         readings.setGravity(Gravity.CENTER);
         readings.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-        dockModel = label("", 10, GLASS_INK);
+        dockModel = label("", 9, GLASS_INK);
         dockModel.setSingleLine();
         dockModel.setEllipsize(TextUtils.TruncateAt.END);
         dockModel.setGravity(Gravity.CENTER);
+        dockModel.setIncludeFontPadding(false);
         dockModel.setShadowLayer(dp(1), 0, dp(1), 0xc9ffffff);
-        dockPercent = label("—", 15, GLASS_INK);
+        dockPercent = label("—", 14, GLASS_INK);
         dockPercent.setIncludeFontPadding(false);
         dockPercent.setGravity(Gravity.CENTER);
         dockPercent.setShadowLayer(dp(1), 0, dp(1), 0xb3ffffff);
+        dockSpeed = new ImageView(context);
+        dockSpeed.setScaleType(ImageView.ScaleType.CENTER);
+        dockSpeed.setImageDrawable(new FloatingIcon(FloatingIcon.Kind.BOLT, GLASS_ACCENT, dp(10)));
+        GradientDrawable speedPlate = new GradientDrawable();
+        speedPlate.setColor(0xd8ffffff);
+        speedPlate.setStroke(dp(1), 0xb8ffffff);
+        speedPlate.setCornerRadius(dp(6));
+        dockSpeed.setBackground(speedPlate);
+        dockSpeed.setPadding(dp(3), dp(1), dp(3), dp(1));
+        dockSpeed.setContentDescription(label("快速模型速度", "Fast model speed"));
+        dockSpeed.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        dockSpeed.setClickable(false);
+        dockSpeed.setFocusable(false);
+        dockSpeed.setVisibility(View.GONE);
         readings.addView(dockModel, new LinearLayout.LayoutParams(-1, -2));
         readings.addView(dockPercent, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams speedBounds = new LinearLayout.LayoutParams(dp(18), dp(12));
+        speedBounds.topMargin = dp(1);
+        readings.addView(dockSpeed, speedBounds);
         control.addView(readings, new LinearLayout.LayoutParams(-1, -1));
         control.setOnClickListener(view -> {
             if (tucked) {
@@ -178,27 +191,7 @@ final class FloatingConsole {
             else dismissPanel(true);
         });
         control.setOnTouchListener(ballDrag);
-        FrameLayout ballFrame = new FrameLayout(context);
-        ballFrame.addView(control, new FrameLayout.LayoutParams(-1, -1));
-        dockSpeed = new ImageView(context);
-        dockSpeed.setImageDrawable(new FloatingIcon(FloatingIcon.Kind.BOLT, 0xffffffff, dp(13)));
-        dockSpeed.setElevation(dp(8));
-        GradientDrawable speedPlate = new GradientDrawable();
-        speedPlate.setColor(0xff2456bc);
-        speedPlate.setStroke(dp(1), 0xe6ffffff);
-        speedPlate.setCornerRadius(dp(10));
-        dockSpeed.setBackground(speedPlate);
-        dockSpeed.setPadding(dp(2), dp(2), dp(2), dp(2));
-        dockSpeed.setContentDescription(label("快速模型速度", "Fast model speed"));
-        dockSpeed.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        dockSpeed.setClickable(false);
-        dockSpeed.setFocusable(false);
-        dockSpeed.setVisibility(View.GONE);
-        FrameLayout.LayoutParams speedBounds = new FrameLayout.LayoutParams(dp(19), dp(19), Gravity.TOP | Gravity.END);
-        speedBounds.topMargin = dp(1);
-        speedBounds.rightMargin = dp(1);
-        ballFrame.addView(dockSpeed, speedBounds);
-        ballHost = attachDock(ballFrame);
+        ballHost = attachDock(control);
         ball = control;
         VoiceSessionService.addListener(voiceChanged);
         showVoiceRing();
@@ -284,16 +277,11 @@ final class FloatingConsole {
         taskRunning = false;
         LinearLayout menu = card();
         menu.setPadding(dp(8), dp(8), dp(8), dp(8));
-        GradientDrawable pearl = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[] {0xf4fcfdff, 0xefedf4ff, 0xf0eae6f5});
-        pearl.setCornerRadius(dp(22));
-        pearl.setStroke(dp(1), 0xeaffffff);
-        menu.setBackground(pearl);
         panel = menu;
         buildActions();
 
         Rect safe = safeBounds();
-        int width = Math.min(dp(174), safe.width());
+        int width = Math.min(dp(224), safe.width());
         panelParams = overlayParams(width, -2, false);
         positionMenu(safe);
         if (attachPanel()) observeTask();
@@ -304,6 +292,7 @@ final class FloatingConsole {
         LinearLayout first = actionRow();
         addAction(first, FloatingIcon.Kind.MICROPHONE, label("语音", "Voice"), GLASS_ICON, this::openVoiceSession);
         addAction(first, FloatingIcon.Kind.KEYBOARD, label("打字", "Type"), GLASS_ICON, () -> openComposer(true));
+        addAction(first, FloatingIcon.Kind.NEW_CHAT, label("新对话", "New chat"), GLASS_ICON, this::startNewChat);
         addAction(first, FloatingIcon.Kind.OPEN, label("打开 AgentOS", "Open AgentOS"), GLASS_ICON, this::openAgentOs);
         if (taskRunning) {
             LinearLayout second = actionRow();
@@ -417,50 +406,57 @@ final class FloatingConsole {
         panel.setFocusableInTouchMode(true);
 
         LinearLayout header = row();
-        header.addView(label(label("任务草稿", "Task draft"), 15, INK), new LinearLayout.LayoutParams(0, -2, 1));
+        header.addView(label(label("任务草稿", "Task draft"), 15, GLASS_INK), new LinearLayout.LayoutParams(0, -2, 1));
         ImageView close = new ImageView(context);
         close.setScaleType(ImageView.ScaleType.CENTER);
-        close.setImageDrawable(icon(FloatingIcon.Kind.CLOSE, MUTED, 20));
-        close.setBackground(ripple(TILE, 13));
+        close.setImageDrawable(icon(FloatingIcon.Kind.CLOSE, GLASS_ICON, 20));
+        close.setBackground(glassSurface(false, 13));
         close.setContentDescription(label("关闭浮窗", "Close panel"));
         close.setFocusable(true);
         close.setOnClickListener(view -> dismissPanel(true));
         pressFeedback(close);
-        header.addView(close, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        header.addView(close, new LinearLayout.LayoutParams(dp(40), dp(40)));
         panel.addView(header, new LinearLayout.LayoutParams(-1, -2));
 
-        speechStatus = label("", 13, ACCENT);
+        speechStatus = label("", 13, GLASS_ACCENT);
         speechStatus.setPadding(dp(2), dp(3), dp(2), dp(6));
         speechStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         speechStatus.setVisibility(View.GONE);
         panel.addView(speechStatus, new LinearLayout.LayoutParams(-1, -2));
 
         prompt = new EditText(context);
-        prompt.setTextColor(INK);
-        prompt.setHintTextColor(MUTED);
+        prompt.setTextColor(GLASS_INK);
+        prompt.setHintTextColor(GLASS_MUTED);
         prompt.setTextSize(15);
         prompt.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
-        prompt.setBackground(shape(TILE, 12));
-        prompt.setPadding(dp(10), dp(9), dp(10), dp(9));
+        GradientDrawable inputSurface = new GradientDrawable();
+        inputSurface.setColor(0xd9ffffff);
+        inputSurface.setStroke(dp(1), 0xc4d3e1f5);
+        inputSurface.setCornerRadius(dp(14));
+        prompt.setBackground(inputSurface);
+        prompt.setPadding(dp(11), dp(10), dp(11), dp(10));
         prompt.setGravity(Gravity.TOP | Gravity.START);
         prompt.setMinLines(2);
         prompt.setMaxLines(4);
         prompt.setHint(label("输入内嵌系统任务…", "Enter a Guest task…"));
         prompt.setText(draft);
         prompt.setSelection(prompt.length());
-        panel.addView(prompt, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams promptParams = new LinearLayout.LayoutParams(-1, -2);
+        promptParams.topMargin = dp(4);
+        panel.addView(prompt, promptParams);
 
         LinearLayout actions = row();
-        voiceButton = button(label("语音", "Voice"), TILE, INK);
+        voiceButton = glassButton(label("语音", "Voice"), false, GLASS_INK);
         voiceButton.setOnClickListener(view -> {
             if (voice == null) startVoice();
             else voice.stopListening();
         });
-        actions.addView(voiceButton, new LinearLayout.LayoutParams(-2, dp(44)));
+        actions.addView(voiceButton, new LinearLayout.LayoutParams(-2, dp(42)));
         actions.addView(new View(context), new LinearLayout.LayoutParams(0, 1, 1));
-        sendButton = button(label("发送", "Send"), ACCENT, BALL_BOTTOM);
+        sendButton = glassButton(label("发送", "Send"), true, GLASS_ON_PRIMARY);
         sendButton.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null,
-                icon(FloatingIcon.Kind.SEND, BALL_BOTTOM, 16), null);
+                icon(FloatingIcon.Kind.SEND, GLASS_ON_PRIMARY, 16), null);
+        sendButton.setCompoundDrawablePadding(dp(4));
         sendButton.setOnClickListener(view -> {
             String text = prompt.getText().toString();
             if (text.trim().isEmpty()) prompt.setError(label("请输入任务", "Enter a task"));
@@ -702,6 +698,12 @@ final class FloatingConsole {
         }
     }
 
+    private void startNewChat() {
+        clearVoiceLaunchProbe();
+        draft = "";
+        submit("newchat", "");
+    }
+
     private void openAgentOs() {
         dismissPanel(false);
         Intent intent = new Intent(context, ConsoleActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
@@ -820,7 +822,12 @@ final class FloatingConsole {
                         dismissPanel(true);
                     }
                     if (task && draft.equals(value)) draft = "";
-                    notifyUser(label("已提交", "Submitted"));
+                    if (command.equals("newchat")) {
+                        draft = "";
+                        notifyUser(label("新对话已开启", "New chat ready"));
+                    } else {
+                        notifyUser(label("已提交", "Submitted"));
+                    }
                 } else notifyUser(message);
             });
         });
@@ -915,9 +922,14 @@ final class FloatingConsole {
         if (shortName.length() > 10) shortName = shortName.replaceFirst("(?i)^gpt[- ]", "");
         dockModel.setText(shortName);
         dockPercent.setText(telemetry.percent.isEmpty() ? "—" : telemetry.percent);
-        boolean accelerated = "priority".equals(telemetry.speed) || "ultrafast".equals(telemetry.speed);
+        boolean ultrafast = "ultrafast".equals(telemetry.speed);
+        boolean accelerated = "priority".equals(telemetry.speed) || ultrafast;
         dockSpeed.setVisibility(accelerated ? View.VISIBLE : View.GONE);
-        dockSpeed.setContentDescription("ultrafast".equals(telemetry.speed)
+        if (accelerated) {
+            dockSpeed.setImageDrawable(new FloatingIcon(FloatingIcon.Kind.BOLT,
+                    ultrafast ? GLASS_ULTRAFAST : GLASS_ACCENT, dp(10)));
+        }
+        dockSpeed.setContentDescription(ultrafast
                 ? label("极速模型速度", "Ultrafast model speed")
                 : label("快速模型速度", "Fast model speed"));
         glass.setLevel(telemetry.ratio);
@@ -1157,9 +1169,9 @@ final class FloatingConsole {
         LinearLayout content = new LinearLayout(context);
         content.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable surface = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{0xf2174894, 0xf30f2b68, PANEL});
+                new int[]{0xf4fcfdff, 0xefedf4ff, 0xf0eae6f5});
         surface.setCornerRadius(dp(22));
-        surface.setStroke(dp(1), 0x7774ccff);
+        surface.setStroke(dp(1), 0xeaffffff);
         content.setBackground(surface);
         content.setElevation(dp(12));
         return content;
@@ -1180,17 +1192,26 @@ final class FloatingConsole {
         return view;
     }
 
-    private Button button(String text, int background, int color) {
+    private Button glassButton(String text, boolean primary, int color) {
         Button button = new Button(context);
         button.setAllCaps(false);
         button.setText(text);
         button.setTextSize(13);
         button.setTextColor(color);
+        button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         button.setStateListAnimator(null);
-        button.setBackground(ripple(background, 13));
-        button.setPadding(dp(10), 0, dp(10), 0);
+        button.setBackground(glassSurface(primary, 13));
+        button.setPadding(dp(12), 0, dp(12), 0);
         pressFeedback(button);
         return button;
+    }
+
+    private RippleDrawable glassSurface(boolean primary, int radius) {
+        GradientDrawable surface = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                primary ? new int[]{0xff3d77e6, GLASS_ACCENT} : new int[]{0xedf5fcff, 0xd2dcecf7});
+        surface.setCornerRadius(dp(radius));
+        surface.setStroke(dp(1), primary ? 0x66ffffff : 0xc4ffffff);
+        return new RippleDrawable(ColorStateList.valueOf(primary ? 0x48ffffff : 0x507f9fca), surface, null);
     }
 
     private void pressFeedback(View view) {
@@ -1206,10 +1227,6 @@ final class FloatingConsole {
 
     private FloatingIcon icon(FloatingIcon.Kind kind, int color, int size) {
         return new FloatingIcon(kind, color, dp(size));
-    }
-
-    private RippleDrawable ripple(int color, int radius) {
-        return new RippleDrawable(ColorStateList.valueOf(0x506de5ff), shape(color, radius), null);
     }
 
     private GradientDrawable shape(int color, int radius) {

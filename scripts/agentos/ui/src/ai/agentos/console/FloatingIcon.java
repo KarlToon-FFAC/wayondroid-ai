@@ -16,7 +16,7 @@ import android.graphics.drawable.Drawable;
 import android.os.SystemClock;
 
 final class FloatingIcon extends Drawable {
-    enum Kind { SPARK, GLINT, BOLT, CLOSE, MICROPHONE, KEYBOARD, OPEN, STOP, SEND }
+    enum Kind { SPARK, GLINT, BOLT, CLOSE, MICROPHONE, KEYBOARD, NEW_CHAT, OPEN, STOP, SEND }
 
     private final Kind kind;
     private final int size;
@@ -94,6 +94,24 @@ final class FloatingIcon extends Drawable {
                     canvas.drawPoint(x, 13, paint);
                 }
                 canvas.drawLine(9.5f, 15.5f, 14.5f, 15.5f, paint);
+                break;
+            case NEW_CHAT:
+                path.reset();
+                path.moveTo(6.8f, 4.2f);
+                path.lineTo(17.2f, 4.2f);
+                path.quadTo(20.5f, 4.2f, 20.5f, 7.5f);
+                path.lineTo(20.5f, 13.7f);
+                path.quadTo(20.5f, 17.0f, 17.2f, 17.0f);
+                path.lineTo(9.8f, 17.0f);
+                path.lineTo(5.6f, 20.1f);
+                path.lineTo(6.1f, 17.0f);
+                path.quadTo(3.5f, 16.7f, 3.5f, 13.7f);
+                path.lineTo(3.5f, 7.5f);
+                path.quadTo(3.5f, 4.2f, 6.8f, 4.2f);
+                path.close();
+                canvas.drawPath(path, paint);
+                canvas.drawLine(12, 7.6f, 12, 13.6f, paint);
+                canvas.drawLine(9, 10.6f, 15, 10.6f, paint);
                 break;
             case OPEN:
                 path.reset();
