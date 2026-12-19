@@ -4,12 +4,18 @@ import com.google.common.truth.Truth.assertThat
 import com.hexadecinull.vineos.data.models.VMInstance
 import com.hexadecinull.vineos.data.models.VMStatus
 import com.hexadecinull.vineos.data.repository.InstanceRepository
+import com.hexadecinull.vineos.domain.apk.AutoInstallResultEvent
+import com.hexadecinull.vineos.domain.apk.InstanceApkInstallManager
+import com.hexadecinull.vineos.domain.apk.InstanceApkQueueSummary
+import com.hexadecinull.vineos.domain.apk.LocalApkInspector
 import com.hexadecinull.vineos.ui.viewmodel.HomeViewModel
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -26,6 +32,10 @@ class HomeViewModelTest {
 
     private lateinit var instanceRepo: InstanceRepository
     private lateinit var vmManager: VineVMManager
+    private lateinit var apkInstallManager: InstanceApkInstallManager
+    private lateinit var localApkInspector: LocalApkInspector
+    private lateinit var queuesFlow: MutableStateFlow<Map<String, InstanceApkQueueSummary>>
+    private lateinit var autoInstallEvents: MutableSharedFlow<AutoInstallResultEvent>
     private lateinit var viewModel: HomeViewModel
 
     @Before
@@ -33,17 +43,21 @@ class HomeViewModelTest {
         Dispatchers.setMain(testDispatcher)
         instanceRepo = mockk(relaxed = true)
         vmManager = mockk(relaxed = true)
+        apkInstallManager = mockk(relaxed = true)
+        localApkInspector = mockk(relaxed = true)
+        queuesFlow = MutableStateFlow(emptyMap())
+        autoInstallEvents = MutableSharedFlow(extraBufferCapacity = 4)
         every { instanceRepo.observeAll() } returns flowOf(emptyList())
         every { vmManager.hostSupports32bit } returns true
-        viewModel = HomeViewModel(instanceRepo, vmManager)
+        every { apkInstallManager.queues } returns queuesFlow
+        every { apkInstallManager.autoInstallEvents } returns autoInstallEvents
+        viewModel = HomeViewModel(instanceRepo, vmManager, apkInstallManager, localApkInspector)
     }
 
     @After
     fun tearDown() {
         Dispatchers.resetMain()
     }
-
-    // uiState.first { predicate } suspends until the flow actually produces a matching value, instead of reading .value after a fixed advanceUntilIdle() and hoping enough dispatcher hops happened
 
     @Test
     fun `initial uiState has empty instances and isLoading false`() = runTest(testDispatcher) {
@@ -57,7 +71,7 @@ class HomeViewModelTest {
     fun `uiState reflects instances from repository`() = runTest(testDispatcher) {
         val instances = listOf(buildInstance("1"), buildInstance("2"))
         every { instanceRepo.observeAll() } returns flowOf(instances)
-        val vm = HomeViewModel(instanceRepo, vmManager)
+        val vm = HomeViewModel(instanceRepo, vmManager, apkInstallManager, localApkInspector)
         val state = vm.uiState.first { it.instances.isNotEmpty() }
         assertThat(state.instances).hasSize(2)
     }
@@ -97,7 +111,7 @@ class HomeViewModelTest {
     @Test
     fun `hostSupports32bit delegates to vmManager`() {
         every { vmManager.hostSupports32bit } returns false
-        val vm = HomeViewModel(instanceRepo, vmManager)
+        val vm = HomeViewModel(instanceRepo, vmManager, apkInstallManager, localApkInspector)
         assertThat(vm.hostSupports32bit).isFalse()
     }
 
@@ -106,6 +120,15 @@ class HomeViewModelTest {
         viewModel.clearError()
         val state = viewModel.uiState.first { !it.isLoading }
         assertThat(state.error).isNull()
+    }
+
+    @Test
+    fun `openApkDialog and dismissApkDialog manage dialog state`() = runTest(testDispatcher) {
+        val instance = buildInstance("inst-1")
+        viewModel.openApkDialog(instance)
+        assertThat(viewModel.apkDialogState.value?.instanceId).isEqualTo("inst-1")
+        viewModel.dismissApkDialog()
+        assertThat(viewModel.apkDialogState.value).isNull()
     }
 
     private fun buildInstance(id: String, status: VMStatus = VMStatus.STOPPED) = VMInstance(

@@ -5,7 +5,11 @@ import android.content.Intent
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.hexadecinull.vineos.BuildConfig
+import com.hexadecinull.vineos.data.repository.InstanceRepository
 import com.hexadecinull.vineos.domain.VineVMManager
+import com.hexadecinull.vineos.domain.apk.InstanceApkInstallManager
+import java.io.File
+import kotlinx.coroutines.flow.first
 import com.hexadecinull.vineos.update.AgentOsSyncDecision
 import com.hexadecinull.vineos.update.AgentOsSyncPlanner
 import com.hexadecinull.vineos.update.ApkVerifier
@@ -30,6 +34,8 @@ import kotlinx.coroutines.launch
 class AppUpdateViewModel @Inject constructor(
     private val updateManager: AppUpdateManager,
     private val vmManager: VineVMManager,
+    private val instanceRepo: InstanceRepository,
+    private val apkInstallManager: InstanceApkInstallManager,
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(
         AppUpdateUiState(
@@ -44,6 +50,22 @@ class AppUpdateViewModel @Inject constructor(
 
     private var downloadJob: Job? = null
     private var guestSyncJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            instanceRepo.observeAll().collect { instances ->
+                val runningIds = vmManager.runningInstanceIds().toSet()
+                val hasRunning = runningIds.isNotEmpty()
+                val hasStoppedRootless = instances.any { it.id !in runningIds && vmManager.isRootless(it.id) }
+                _uiState.update {
+                    it.copy(
+                        hasRunningInstance = hasRunning,
+                        hasStoppedRootlessInstance = hasStoppedRootless,
+                    )
+                }
+            }
+        }
+    }
 
     fun refreshEnvironment() {
         val hasRunning = vmManager.runningInstanceIds().isNotEmpty()
@@ -180,13 +202,6 @@ class AppUpdateViewModel @Inject constructor(
 
     fun syncGuestAgentOs(candidate: ReleaseCandidate, allowSlimDowngrade: Boolean = false) {
         guestSyncJob?.cancel()
-        val instanceId = vmManager.runningInstanceIds().firstOrNull()
-        if (instanceId == null) {
-            _uiState.update {
-                it.copy(guestSyncStatus = GuestAgentOsSyncStatus.Error("请先启动一个容器实例，再同步容器内 AgentOS"))
-            }
-            return
-        }
         if (candidate.agentOsApkUrl.isNullOrBlank()) {
             _uiState.update {
                 it.copy(guestSyncStatus = GuestAgentOsSyncStatus.Error("该 Release 未附带 AgentOS.apk"))
@@ -197,7 +212,17 @@ class AppUpdateViewModel @Inject constructor(
         guestSyncJob = viewModelScope.launch {
             _uiState.update { it.copy(guestSyncStatus = GuestAgentOsSyncStatus.Checking) }
             try {
-                val guestInfo = vmManager.inspectGuestAgentOs(instanceId)
+                val runningIds = vmManager.runningInstanceIds().filter { vmManager.isRootless(it) }
+                val allInstances = runCatching { instanceRepo.observeAll().first() }.getOrDefault(emptyList())
+                val stoppedRootless = allInstances.filter { it.id !in runningIds && vmManager.isRootless(it.id) }
+
+                if (runningIds.isEmpty() && stoppedRootless.isEmpty()) {
+                    _uiState.update {
+                        it.copy(guestSyncStatus = GuestAgentOsSyncStatus.Error("当前没有可用的 rootless 容器实例，请先创建一个实例"))
+                    }
+                    return@launch
+                }
+
                 val apkFile = updateManager.downloadAndVerifyAgentOsApk(candidate) { downloaded, total ->
                     _uiState.update {
                         it.copy(
@@ -212,47 +237,110 @@ class AppUpdateViewModel @Inject constructor(
                     versionCode = candidate.agentOsVersionCode,
                     versionName = candidate.agentOsVersionName,
                 )
-                when (val decision = AgentOsSyncPlanner.decide(guestInfo, inspected, allowSlimDowngrade)) {
-                    is AgentOsSyncDecision.BlockedWouldLoseVosk -> {
-                        _uiState.update {
-                            it.copy(
-                                guestSyncStatus = GuestAgentOsSyncStatus.BlockedVoskLoss(
-                                    candidate = candidate,
-                                    guestInfo = guestInfo,
-                                ),
+
+                if (runningIds.isNotEmpty()) {
+                    val instanceId = runningIds.first()
+                    val guestInfo = vmManager.inspectGuestAgentOs(instanceId)
+                    when (val decision = AgentOsSyncPlanner.decide(guestInfo, inspected, allowSlimDowngrade)) {
+                        is AgentOsSyncDecision.BlockedWouldLoseVosk -> {
+                            _uiState.update {
+                                it.copy(
+                                    guestSyncStatus = GuestAgentOsSyncStatus.BlockedVoskLoss(
+                                        candidate = candidate,
+                                        guestInfo = guestInfo,
+                                    ),
+                                )
+                            }
+                            return@launch
+                        }
+                        is AgentOsSyncDecision.AlreadyUpToDate -> {
+                            val queuedStopped = enqueueForStoppedInstances(
+                                stoppedInstances = stoppedRootless,
+                                apkFile = apkFile,
+                                versionName = candidate.agentOsVersionName ?: candidate.versionName ?: "-",
+                                versionCode = (candidate.agentOsVersionCode ?: 0).toLong(),
+                                hasVoskBundle = inspected.hasVoskBundle,
+                                allowSlimDowngrade = allowSlimDowngrade,
+                            )
+                            val suffix = if (queuedStopped > 0) "；并已写入 $queuedStopped 个未启动实例待装队列" else ""
+                            _uiState.update {
+                                it.copy(
+                                    guestSyncStatus = GuestAgentOsSyncStatus.Success(
+                                        "运行中容器的 AgentOS 已是最新（versionCode ${decision.installedVersionCode}）$suffix",
+                                    ),
+                                )
+                            }
+                            return@launch
+                        }
+                        is AgentOsSyncDecision.ProceedInstall -> {
+                            _uiState.update { it.copy(guestSyncStatus = GuestAgentOsSyncStatus.Installing) }
+                            val installRes = vmManager.installGuestAgentOsApk(instanceId, apkFile)
+                            installRes.fold(
+                                onSuccess = { msg ->
+                                    val queuedStopped = enqueueForStoppedInstances(
+                                        stoppedInstances = stoppedRootless,
+                                        apkFile = apkFile,
+                                        versionName = candidate.agentOsVersionName ?: candidate.versionName ?: "-",
+                                        versionCode = (candidate.agentOsVersionCode ?: 0).toLong(),
+                                        hasVoskBundle = inspected.hasVoskBundle,
+                                        allowSlimDowngrade = allowSlimDowngrade,
+                                    )
+                                    val suffix = if (queuedStopped > 0) "，并已写入 $queuedStopped 个未启动实例待装队列" else ""
+                                    _uiState.update {
+                                        it.copy(guestSyncStatus = GuestAgentOsSyncStatus.Success("$msg$suffix"))
+                                    }
+                                },
+                                onFailure = { err ->
+                                    _uiState.update {
+                                        it.copy(
+                                            guestSyncStatus = GuestAgentOsSyncStatus.Error(
+                                                err.message ?: "容器内 AgentOS 安装失败",
+                                            ),
+                                        )
+                                    }
+                                },
                             )
                         }
-                        return@launch
                     }
-                    is AgentOsSyncDecision.AlreadyUpToDate -> {
+                } else {
+                    // Offline path: check Vosk protection against stopped instances' rootless/data/app
+                    if (!allowSlimDowngrade && !inspected.hasVoskBundle) {
+                        val voskInstance = stoppedRootless
+                            .map { apkInstallManager.inspectOfflineGuestAgentOs(File(it.storagePath)) }
+                            .firstOrNull { it.installed && it.hasVoskBundle }
+                        if (voskInstance != null) {
+                            _uiState.update {
+                                it.copy(
+                                    guestSyncStatus = GuestAgentOsSyncStatus.BlockedVoskLoss(
+                                        candidate = candidate,
+                                        guestInfo = voskInstance,
+                                    ),
+                                )
+                            }
+                            return@launch
+                        }
+                    }
+                    _uiState.update { it.copy(guestSyncStatus = GuestAgentOsSyncStatus.Installing) }
+                    val queuedCount = enqueueForStoppedInstances(
+                        stoppedInstances = stoppedRootless,
+                        apkFile = apkFile,
+                        versionName = candidate.agentOsVersionName ?: candidate.versionName ?: "-",
+                        versionCode = (candidate.agentOsVersionCode ?: 0).toLong(),
+                        hasVoskBundle = inspected.hasVoskBundle,
+                        allowSlimDowngrade = allowSlimDowngrade,
+                    )
+                    if (queuedCount > 0) {
                         _uiState.update {
                             it.copy(
                                 guestSyncStatus = GuestAgentOsSyncStatus.Success(
-                                    "容器内 AgentOS 已是最新（versionCode ${decision.installedVersionCode}）",
+                                    "已将最新版 AgentOS.apk 写入 $queuedCount 个未启动实例的待装队列，下次启动实例时将自动静默更新",
                                 ),
                             )
                         }
-                        return@launch
-                    }
-                    is AgentOsSyncDecision.ProceedInstall -> {
-                        _uiState.update { it.copy(guestSyncStatus = GuestAgentOsSyncStatus.Installing) }
-                        val installRes = vmManager.installGuestAgentOsApk(instanceId, apkFile)
-                        installRes.fold(
-                            onSuccess = { msg ->
-                                _uiState.update {
-                                    it.copy(guestSyncStatus = GuestAgentOsSyncStatus.Success(msg))
-                                }
-                            },
-                            onFailure = { err ->
-                                _uiState.update {
-                                    it.copy(
-                                        guestSyncStatus = GuestAgentOsSyncStatus.Error(
-                                            err.message ?: "容器内 AgentOS 安装失败",
-                                        ),
-                                    )
-                                }
-                            },
-                        )
+                    } else {
+                        _uiState.update {
+                            it.copy(guestSyncStatus = GuestAgentOsSyncStatus.Error("写入未启动实例待装队列失败"))
+                        }
                     }
                 }
             } catch (_: CancellationException) {
@@ -267,5 +355,28 @@ class AppUpdateViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+    private suspend fun enqueueForStoppedInstances(
+        stoppedInstances: List<com.hexadecinull.vineos.data.models.VMInstance>,
+        apkFile: File,
+        versionName: String,
+        versionCode: Long,
+        hasVoskBundle: Boolean,
+        allowSlimDowngrade: Boolean,
+    ): Int {
+        var count = 0
+        for (inst in stoppedInstances) {
+            val res = apkInstallManager.enqueueAgentOsApk(
+                instance = inst,
+                apkFile = apkFile,
+                versionName = versionName,
+                versionCode = versionCode,
+                hasVoskBundle = hasVoskBundle,
+                allowSlimDowngrade = allowSlimDowngrade,
+            )
+            if (res.isSuccess) count++
+        }
+        return count
     }
 }

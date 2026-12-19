@@ -149,6 +149,7 @@ fun AppUpdateSection(
                     GuestSyncBlock(
                         candidate = host.latest,
                         hasRunningInstance = state.hasRunningInstance,
+                        hasStoppedRootlessInstance = state.hasStoppedRootlessInstance,
                         syncStatus = state.guestSyncStatus,
                         onSync = onSyncGuestAgentOs,
                     )
@@ -171,6 +172,7 @@ fun AppUpdateSection(
                     GuestSyncBlock(
                         candidate = host.latest,
                         hasRunningInstance = state.hasRunningInstance,
+                        hasStoppedRootlessInstance = state.hasStoppedRootlessInstance,
                         syncStatus = state.guestSyncStatus,
                         onSync = onSyncGuestAgentOs,
                     )
@@ -352,6 +354,7 @@ private fun ReleaseSummaryBlock(candidate: ReleaseCandidate) {
 private fun GuestSyncBlock(
     candidate: ReleaseCandidate,
     hasRunningInstance: Boolean,
+    hasStoppedRootlessInstance: Boolean,
     syncStatus: GuestAgentOsSyncStatus,
     onSync: (ReleaseCandidate, Boolean) -> Unit,
 ) {
@@ -374,14 +377,14 @@ private fun GuestSyncBlock(
             GuestAgentOsSyncStatus.Idle -> {
                 OutlinedButton(
                     onClick = { onSync(candidate, false) },
-                    enabled = hasRunningInstance,
+                    enabled = hasRunningInstance || hasStoppedRootlessInstance,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        if (hasRunningInstance) {
-                            "同步更新容器内 AgentOS"
-                        } else {
-                            "启动容器后可同步更新 AgentOS"
+                        when {
+                            hasRunningInstance -> "同步更新容器内 AgentOS"
+                            hasStoppedRootlessInstance -> "写入未启动实例队列（下次启动自动更新 AgentOS）"
+                            else -> "请先创建容器实例"
                         },
                     )
                 }
@@ -399,7 +402,10 @@ private fun GuestSyncBlock(
             }
 
             GuestAgentOsSyncStatus.Installing -> {
-                Text("正在推送并安装到运行中的容器...", style = MaterialTheme.typography.bodySmall)
+                Text(
+                    if (hasRunningInstance) "正在推送并安装到运行中的容器..." else "正在写入未启动实例的离线待装队列...",
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
 
             is GuestAgentOsSyncStatus.BlockedVoskLoss -> {

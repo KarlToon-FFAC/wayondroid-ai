@@ -13,6 +13,7 @@ import com.hexadecinull.vineos.data.models.VMInstance
 import com.hexadecinull.vineos.data.models.VMStatus
 import com.hexadecinull.vineos.data.repository.AppPreferences
 import com.hexadecinull.vineos.data.repository.InstanceRepository
+import com.hexadecinull.vineos.domain.apk.PendingApkQueueStore
 import com.hexadecinull.vineos.domain.shortcuts.AppShortcutStore
 import com.hexadecinull.vineos.helper.GuestApp
 import com.hexadecinull.vineos.helper.GuestProtocol
@@ -31,6 +32,7 @@ import com.hexadecinull.vineos.update.GuestAgentOsInfo
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.io.IOException
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -69,6 +71,7 @@ class VineVMManager @Inject constructor(
     private val startLocks = ConcurrentHashMap<String, Mutex>()
     private val persistQueue = Channel<Pair<String, VMStatus>>(Channel.UNLIMITED)
     private val snapshotEventFlow = MutableSharedFlow<SnapshotEvent>(extraBufferCapacity = 16)
+    private val instanceBootedFlow = MutableSharedFlow<String>(extraBufferCapacity = 16)
     private var idleJob: Job? = null
     private var serviceCount = 0
 
@@ -90,6 +93,7 @@ class VineVMManager @Inject constructor(
 
     val helperState: StateFlow<HelperState> = helper.state
     val snapshotEvents: SharedFlow<SnapshotEvent> = snapshotEventFlow.asSharedFlow()
+    val instanceBootedEvents: SharedFlow<String> = instanceBootedFlow.asSharedFlow()
 
     init {
         scope.launch { instanceRepo.resetAllStatuses() }
@@ -288,57 +292,91 @@ class VineVMManager @Inject constructor(
         )
     }
 
-    suspend fun installGuestAgentOsApk(instanceId: String, apkFile: File): Result<String> {
+    suspend fun waitForPackageManagerReady(
+        instanceId: String,
+        maxAttempts: Int = 15,
+        delayMs: Long = 1500L,
+    ): Boolean {
+        val engine = helperFor(instanceId)
+        repeat(maxAttempts) { attempt ->
+            if (!isActive(instanceId)) return false
+            val reply = engine.request("exec", instanceId, "5000", "/system/bin/pm", "path", "android")
+            if (reply.ok && reply.payload.contains("package:")) {
+                return true
+            }
+            if (attempt < maxAttempts - 1) {
+                delay(delayMs)
+            }
+        }
+        return false
+    }
+
+    suspend fun installGuestApk(
+        instanceId: String,
+        apkFile: File,
+        allowDowngrade: Boolean = false,
+        launchAgentOsAfterInstall: Boolean = false,
+    ): Result<String> {
         if (!isActive(instanceId)) {
             return Result.failure(IOException("目标容器实例未在运行"))
         }
         if (!isRootless(instanceId)) {
-            return Result.failure(IOException("仅支持向 rootless 容器直接同步 AgentOS.apk"))
+            return Result.failure(IOException("仅支持向 rootless 容器安装 APK"))
+        }
+        if (!apkFile.isFile) {
+            return Result.failure(IOException("待安装的 APK 文件不存在：${apkFile.name}"))
         }
         val engine = helperFor(instanceId)
-        val guestAgentDir = File(provisioner.instanceDir(instanceId), "rootless/data/local/tmp/agentos")
-        guestAgentDir.mkdirs()
-        val stagedApk = File(guestAgentDir, "console.apk")
+        val guestStageDir = File(provisioner.instanceDir(instanceId), "rootless/data/local/tmp/pending-apks")
+        guestStageDir.mkdirs()
+        val stageName = "stage-${UUID.randomUUID()}.apk"
+        val stagedApk = File(guestStageDir, stageName)
         return runCatching {
             apkFile.copyTo(stagedApk, overwrite = true)
             stagedApk.setReadable(true, false)
-            val installCmd = "apk=/data/local/tmp/agentos/console.apk; " +
-                "res=\$(cat \"\$apk\" | pm install -r -S \$(wc -c < \"\$apk\") 2>&1); " +
+            val flags = if (allowDowngrade) "-r -d" else "-r"
+            val guestApkPath = "/data/local/tmp/pending-apks/$stageName"
+            val installCmd = "apk='$guestApkPath'; " +
+                "res=\$(cat \"\$apk\" | pm install $flags -S \$(wc -c < \"\$apk\") 2>&1); " +
                 "code=\$?; rm -f \"\$apk\"; echo \"\$res\"; exit \$code"
             val reply = engine.request(
                 "exec",
                 instanceId,
-                "60000",
+                "120000",
                 "/system/bin/sh",
                 "-c",
                 installCmd,
             )
             val output = reply.payload.trim()
             if (!reply.ok || !output.contains("Success", ignoreCase = true)) {
-                if (output.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE", ignoreCase = true) ||
-                    output.contains("signatures do not match", ignoreCase = true)
-                ) {
-                    throw IOException(
-                        "容器内已有 AgentOS 的签名与新固定签名不一致（INSTALL_FAILED_UPDATE_INCOMPATIBLE）。" +
-                            "请先在容器内卸载旧版 AgentOS 后再点击同步安装。",
-                    )
-                }
-                throw IOException("容器内安装 AgentOS.apk 失败：$output")
+                throw IOException(PendingApkQueueStore.formatPmInstallError(output))
             }
-            engine.request(
-                "exec",
-                instanceId,
-                "10000",
-                "/system/bin/am",
-                "start",
-                "-n",
-                "${AgentOsSyncPlanner.AGENT_OS_PACKAGE}/.ConsoleActivity",
-            )
-            "容器内 AgentOS 已更新并重启"
+            if (launchAgentOsAfterInstall) {
+                engine.request(
+                    "exec",
+                    instanceId,
+                    "10000",
+                    "/system/bin/am",
+                    "start",
+                    "-n",
+                    "${AgentOsSyncPlanner.AGENT_OS_PACKAGE}/.ConsoleActivity",
+                )
+                "容器内 AgentOS 已更新并重启"
+            } else {
+                "安装成功"
+            }
         }.also {
             stagedApk.delete()
         }
     }
+
+    suspend fun installGuestAgentOsApk(instanceId: String, apkFile: File): Result<String> =
+        installGuestApk(
+            instanceId = instanceId,
+            apkFile = apkFile,
+            allowDowngrade = false,
+            launchAgentOsAfterInstall = true,
+        )
 
     fun createVolumeSync(instanceId: String, syncScope: CoroutineScope): GuestVolumeSync =
         GuestVolumeSync(context, this, instanceId, syncScope)
@@ -475,7 +513,10 @@ class VineVMManager @Inject constructor(
                 }
                 setStatus(id, status)
                 when (status) {
-                    VMStatus.RUNNING -> pendingLaunch.remove(id)?.let { pkg -> scope.launch { launchWithRetry(id, pkg) } }
+                    VMStatus.RUNNING -> {
+                        pendingLaunch.remove(id)?.let { pkg -> scope.launch { launchWithRetry(id, pkg) } }
+                        instanceBootedFlow.tryEmit(id)
+                    }
                     VMStatus.STOPPED, VMStatus.ERROR -> pendingLaunch.remove(id)
                     else -> Unit
                 }

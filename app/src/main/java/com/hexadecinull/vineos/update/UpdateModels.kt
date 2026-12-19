@@ -168,4 +168,5 @@ data class AppUpdateUiState(
     val hostStatus: HostUpdateStatus = HostUpdateStatus.Idle,
     val guestSyncStatus: GuestAgentOsSyncStatus = GuestAgentOsSyncStatus.Idle,
     val hasRunningInstance: Boolean = false,
+    val hasStoppedRootlessInstance: Boolean = false,
 )

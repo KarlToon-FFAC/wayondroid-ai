@@ -172,6 +172,7 @@ fun WayondroidApp(settings: AppSettings, onSettingsChange: (AppSettings) -> Unit
             composable(Screen.Home.route) {
                 val vm: HomeViewModel = hiltViewModel()
                 val uiState by vm.uiState.collectAsStateWithLifecycle()
+                val apkDialogState by vm.apkDialogState.collectAsStateWithLifecycle()
                 HomeScreen(
                     instances = uiState.instances,
                     onLaunchInstance = { instance ->
@@ -189,6 +190,18 @@ fun WayondroidApp(settings: AppSettings, onSettingsChange: (AppSettings) -> Unit
                     onInstanceDetail = { navController.navigate(Screen.InstanceDetail.createRoute(it.id)) },
                     onDeleteInstance = vm::deleteInstance,
                     onCreateInstance = { navController.navigate(Screen.ROMs.route) },
+                    apkQueues = uiState.apkQueues,
+                    apkDialogState = apkDialogState,
+                    snackbarMessage = uiState.snackbarMessage,
+                    onSnackbarShown = vm::clearSnackbar,
+                    onOpenApkDialog = vm::openApkDialog,
+                    onDismissApkDialog = vm::dismissApkDialog,
+                    onPickApks = vm::onApkUrisSelected,
+                    onRemoveSelectedApk = vm::removeSelectedApk,
+                    onConfirmInstallOrEnqueue = vm::confirmInstallOrEnqueue,
+                    onRemoveQueuedEntry = vm::removeQueuedEntry,
+                    onRetryFailedEntry = vm::retryFailedEntry,
+                    onClearFinishedQueue = vm::clearFinishedQueue,
                     modifier = Modifier.fillMaxSize(),
                 )
             }
