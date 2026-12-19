@@ -96,6 +96,10 @@ class MainActivity : ComponentActivity() {
             val settingsVm: SettingsViewModel = hiltViewModel()
             val settings by settingsVm.settings.collectAsStateWithLifecycle()
 
+            LaunchedEffect(settings.dualVolumeVoiceShortcut) {
+                volumeShortcut.enabled = settings.dualVolumeVoiceShortcut
+            }
+
             LaunchedEffect(settings.keepScreenOn) {
                 if (settings.keepScreenOn) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)

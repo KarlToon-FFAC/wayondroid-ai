@@ -202,6 +202,8 @@ final class FloatingIcon extends Drawable {
         private float level = -1;
         private long changedAt;
         private boolean micActive;
+        private boolean pttStandby;
+        private boolean pttSpeaking;
         private int micLevel;
 
         void setFrosted(boolean value) {
@@ -220,8 +222,18 @@ final class FloatingIcon extends Drawable {
         }
 
         void setMic(boolean active, int rms) {
-            if (micActive == active && micLevel == rms) return;
-            micActive = active;
+            setVoiceState(active, false, active, rms);
+        }
+
+        void setVoiceState(boolean sessionActive, boolean pttMode, boolean micOpen, int rms) {
+            boolean nextMicActive = sessionActive && micOpen;
+            boolean nextPttStandby = sessionActive && pttMode && !micOpen;
+            boolean nextPttSpeaking = sessionActive && pttMode && micOpen;
+            if (micActive == nextMicActive && pttStandby == nextPttStandby
+                    && pttSpeaking == nextPttSpeaking && micLevel == rms) return;
+            micActive = nextMicActive;
+            pttStandby = nextPttStandby;
+            pttSpeaking = nextPttSpeaking;
             micLevel = rms;
             invalidateSelf();
         }
@@ -241,7 +253,7 @@ final class FloatingIcon extends Drawable {
         @Override public void draw(Canvas canvas) {
             if (blue == null || shape.isEmpty()) return;
             long now = SystemClock.uptimeMillis();
-            boolean animate = (level >= 0 || micActive) && alpha > 0 && isVisible() && getCallback() != null
+            boolean animate = (level >= 0 || micActive || pttStandby) && alpha > 0 && isVisible() && getCallback() != null
                     && ValueAnimator.areAnimatorsEnabled();
             float fill = animate ? interpolatedLevel(now) : level;
             canvas.save();
@@ -277,14 +289,28 @@ final class FloatingIcon extends Drawable {
             if (micActive) {
                 float strength = micLevel < 0 ? 0 : micLevel / 100f;
                 float pulse = animate ? (float) (0.5 + 0.5 * Math.sin(now % 1600 * Math.PI / 800.0)) : 0;
-                paint.setStrokeWidth(Math.max(1.6f, shape.height() * (0.032f + strength * 0.018f)));
+                paint.setStrokeWidth(Math.max(1.8f, shape.height() * (0.036f + strength * 0.018f)));
                 half = paint.getStrokeWidth() / 2 + 1;
                 radius = shape.height() / 2 - half;
-                setColor(Color.argb((int) (142 + 45 * pulse + 63 * strength), 80, 148, 206));
+                if (pttSpeaking) {
+                    setColor(Color.argb((int) (175 + 40 * pulse + 40 * strength), 34, 197, 94));
+                } else {
+                    setColor(Color.argb((int) (142 + 45 * pulse + 63 * strength), 80, 148, 206));
+                }
                 canvas.drawRoundRect(shape.left + half, shape.top + half, shape.right - half,
                         shape.bottom - half, radius, radius, paint);
                 paint.setStyle(Paint.Style.FILL);
-                setColor(0xff3778ae);
+                setColor(pttSpeaking ? 0xff16a34a : 0xff3778ae);
+                canvas.drawCircle(shape.centerX(), shape.top + shape.height() * 0.14f, shape.height() * 0.042f, paint);
+            } else if (pttStandby) {
+                paint.setStrokeWidth(Math.max(1.6f, shape.height() * 0.032f));
+                half = paint.getStrokeWidth() / 2 + 1;
+                radius = shape.height() / 2 - half;
+                setColor(Color.argb(185, 245, 158, 11));
+                canvas.drawRoundRect(shape.left + half, shape.top + half, shape.right - half,
+                        shape.bottom - half, radius, radius, paint);
+                paint.setStyle(Paint.Style.FILL);
+                setColor(0xffd97706);
                 canvas.drawCircle(shape.centerX(), shape.top + shape.height() * 0.14f, shape.height() * 0.037f, paint);
             }
             if (animate && (micActive || now - changedAt < 460 || level > 0 && level < 1) && !pendingFrame) {

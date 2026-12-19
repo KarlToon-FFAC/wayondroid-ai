@@ -155,6 +155,7 @@ public final class GuestAccessibilityService extends AccessibilityService {
             }
             lastHeartbeat = now;
         }
+        AgentOsConfig.syncIfChanged(this);
         boolean awaitingApproval = approval.update(!gesturePending);
         consumeSwitch(awaitingApproval || (feedback != null && feedback.isPermissionWindow()));
         boolean consoleForeground = ConsoleActivity.isForeground();

@@ -126,10 +126,18 @@ final class FloatingSessionControls {
         }
         if (capsule == null && !attach()) return;
         long now = SystemClock.uptimeMillis();
+        boolean pttMode = VoiceSessionService.isPushToTalkMode();
+        boolean pttHolding = VoiceSessionService.isPushToTalkHolding();
         boolean muted = VoiceSessionService.isMuted();
         boolean speaking = VoiceSessionService.isSpeaking();
         glyph.update(muted ? -1 : VoiceSessionService.audioLevel(), muted, speaking);
-        setText(mute, muted ? local("恢复", "Unmute") : local("静音", "Mute"));
+        if (pttMode) {
+            setText(mute, pttHolding ? local("说话中", "Live") : local("按住球", "Hold"));
+            mute.setAlpha(0.75f);
+        } else {
+            setText(mute, muted ? local("恢复", "Unmute") : local("静音", "Mute"));
+            mute.setAlpha(1f);
+        }
         interrupt.setEnabled(speaking);
         interrupt.setAlpha(speaking ? 1f : .48f);
 
@@ -156,7 +164,11 @@ final class FloatingSessionControls {
         boolean showAssistant = !cloud && now < assistantUntil;
         String line = showCloudCaption ? cloudCaption.text : showTranscript ? lastTranscript
                 : showReceipt ? stripReceiptMarker(lastReceipt) : showAssistant ? assistantCaption : "";
-        String mode = cloud && !muted && VoiceSessionService.cloudConnecting()
+        String mode = pttMode
+                ? (pttHolding && !muted
+                        ? local("按住说话 · 收音中", "PTT · Speaking")
+                        : local("按住说话 · 已静音", "PTT · Muted"))
+                : cloud && !muted && VoiceSessionService.cloudConnecting()
                 ? local("云端连接中", "Connecting")
                 : cloud ? local("云端语音", "Cloud voice")
                 : VoiceSessionService.isHoldToTalk() && RealtimeAudio.enabled(context) ? local("本地收音", "Local voice") : "";
@@ -216,7 +228,9 @@ final class FloatingSessionControls {
         actions.setPadding(0, 0, dp(5), 0);
         actions.setVisibility(View.GONE);
         pill.addView(actions, new LinearLayout.LayoutParams(dp(133), dp(34)));
-        mute = action("", PAPER, view -> VoiceSessionService.toggleMute(context));
+        mute = action("", PAPER, view -> {
+            if (!VoiceSessionService.isPushToTalkMode()) VoiceSessionService.toggleMute(context);
+        });
         interrupt = action(local("打断", "Interrupt"), SOFT_AMBER,
                 view -> VoiceSessionService.interruptSpeech(context));
         action(local("结束", "End"), 0xffffa99e, view -> VoiceSessionService.end(context));

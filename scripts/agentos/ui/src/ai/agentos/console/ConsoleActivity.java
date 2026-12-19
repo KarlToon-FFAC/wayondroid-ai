@@ -576,33 +576,67 @@ public final class ConsoleActivity extends Activity {
     }
 
     private void showSpeechSettings() {
+        AgentOsConfig.syncIfChanged(this);
         String[] modes = {local("关闭播报", "Off"), local("只朗读回复", "Replies only"),
                 local("播报操作和回复", "Actions and replies")};
         LinearLayout realtimeSection = new LinearLayout(this);
         realtimeSection.setOrientation(LinearLayout.VERTICAL);
         realtimeSection.setPadding(dp(24), dp(8), dp(24), dp(4));
+
+        Switch pttDefault = new Switch(this);
+        pttDefault.setText(local("默认对话模式：按住悬浮球说话", "Default mode: Push-to-Talk"));
+        pttDefault.setChecked(AgentOsConfig.defaultConversationMode(this) == AgentOsConfig.ConversationMode.PUSH_TO_TALK);
+        realtimeSection.addView(pttDefault, new LinearLayout.LayoutParams(-1, dp(42)));
+        TextView pttHint = new TextView(this);
+        pttHint.setText(local("开启后，默认语音会话进入按住说话模式（默认静音，按住悬浮球开麦，松开静音）；关闭则为自由对话（常开麦）。长按悬浮球始终直接进入按住说话模式。",
+                "When enabled, default voice sessions start in Push-to-Talk mode (muted until holding the floating ball). Long-pressing the floating ball always enters Push-to-Talk mode."));
+        realtimeSection.addView(pttHint, new LinearLayout.LayoutParams(-1, -2));
+
         Switch realtime = new Switch(this);
         realtime.setText(local("ChatGPT 云端实时语音", "ChatGPT cloud realtime voice"));
         realtime.setChecked(RealtimeAudio.enabled(this));
         realtimeSection.addView(realtime, new LinearLayout.LayoutParams(-1, dp(42)));
         TextView disclosure = new TextView(this);
-        disclosure.setText(local("开启后，轻点启动的连续会话会将麦克风音频发送到 ChatGPT。云端回复是否播放由下方的播报选项控制。长按在本地转写，再发送文字指令。",
-                "When enabled, tapping starts a continuous session that sends microphone audio to ChatGPT. The options below control whether cloud replies play. Push-to-talk transcribes on-device and sends text instructions."));
+        disclosure.setText(local("开启后，语音会话会将麦克风音频发送到 ChatGPT。云端回复是否播放由下方的播报选项控制。",
+                "When enabled, voice sessions send microphone audio to ChatGPT. The options below control whether cloud replies play."));
         realtimeSection.addView(disclosure, new LinearLayout.LayoutParams(-1, -2));
+
+        pttDefault.setOnCheckedChangeListener((button, enabled) -> {
+            AgentOsConfig.saveFromGuest(
+                    this,
+                    enabled ? AgentOsConfig.ConversationMode.PUSH_TO_TALK : AgentOsConfig.ConversationMode.FREE_TALK,
+                    realtime.isChecked(),
+                    SpeechGuide.mode(this),
+                    english
+            );
+            notifyUser(enabled ? local("默认对话模式：按住说话", "Default mode: Push-to-Talk")
+                    : local("默认对话模式：自由对话", "Default mode: Free Talk"));
+        });
         realtime.setOnCheckedChangeListener((button, enabled) -> {
-            RealtimeAudio.setEnabled(this, enabled);
-            if (!enabled && VoiceSessionService.isRealtimeActive()) VoiceSessionService.end(this);
+            AgentOsConfig.saveFromGuest(
+                    this,
+                    pttDefault.isChecked() ? AgentOsConfig.ConversationMode.PUSH_TO_TALK : AgentOsConfig.ConversationMode.FREE_TALK,
+                    enabled,
+                    SpeechGuide.mode(this),
+                    english
+            );
         });
         new AlertDialog.Builder(this)
-            .setTitle(local("语音设置", "Voice settings"))
+            .setTitle(local("语音与对话配置", "Voice & conversation settings"))
             .setView(realtimeSection)
             .setSingleChoiceItems(modes, SpeechGuide.mode(this), (dialog, index) -> {
-                SpeechGuide.configure(this, index);
+                AgentOsConfig.saveFromGuest(
+                        this,
+                        pttDefault.isChecked() ? AgentOsConfig.ConversationMode.PUSH_TO_TALK : AgentOsConfig.ConversationMode.FREE_TALK,
+                        realtime.isChecked(),
+                        index,
+                        english
+                );
                 dialog.dismiss();
                 notifyUser(modes[index]);
             })
             .setNeutralButton(local("试听合成声音", "Preview AI voice"), (dialog, which) -> SpeechGuide.preview(this))
-            .setNegativeButton(local("取消", "Cancel"), null).show();
+            .setNegativeButton(local("关闭", "Close"), null).show();
     }
 
     private void showActions(View anchor) {

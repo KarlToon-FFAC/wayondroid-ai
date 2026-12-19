@@ -10,6 +10,7 @@ import android.os.Looper;
 import android.view.View;
 
 public final class VoiceSessionTrampoline extends Activity {
+    static final String EXTRA_PTT = "voice_session_ptt";
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable timeout = this::finishSilently;
     private final Runnable serviceChanged = () -> {
@@ -44,7 +45,8 @@ public final class VoiceSessionTrampoline extends Activity {
         }
         attempted = true;
         try {
-            VoiceSessionService.begin(this);
+            if (getIntent().getBooleanExtra(EXTRA_PTT, false)) VoiceSessionService.beginPushToTalk(this);
+            else VoiceSessionService.begin(this);
         } catch (SecurityException | IllegalStateException ignored) {
             finishSilently();
         }

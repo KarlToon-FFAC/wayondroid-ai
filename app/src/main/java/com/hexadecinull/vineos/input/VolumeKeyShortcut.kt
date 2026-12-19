@@ -19,8 +19,19 @@ class VolumeKeyShortcut(
     private val audio = context.applicationContext.getSystemService(AudioManager::class.java)
     private var snapshot: Map<Int, Int>? = null
 
+    @Volatile
+    var enabled: Boolean = true
+        set(value) {
+            field = value
+            if (!value) {
+                detector.reset()
+                snapshot = null
+            }
+        }
+
     /** Returns true when the event was consumed by a chord. */
     fun onKeyEvent(event: KeyEvent): Boolean {
+        if (!enabled) return false
         val decision = detector.onKey(event.keyCode, event.action, event.repeatCount)
         if (decision.captureVolume) snapshot = capture()
         if (decision.restoreVolume) restore()
