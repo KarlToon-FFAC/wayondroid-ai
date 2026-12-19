@@ -16,7 +16,7 @@ import android.graphics.drawable.Drawable;
 import android.os.SystemClock;
 
 final class FloatingIcon extends Drawable {
-    enum Kind { SPARK, GLINT, BOLT, CLOSE, MICROPHONE, KEYBOARD, NEW_CHAT, OPEN, STOP, SEND }
+    enum Kind { SPARK, GLINT, BOLT, CLOSE, MICROPHONE, KEYBOARD, NEW_CHAT, SETTINGS, OPEN, STOP, SEND }
 
     private final Kind kind;
     private final int size;
@@ -132,6 +132,16 @@ final class FloatingIcon extends Drawable {
                 canvas.drawRoundRect(4, 4, 20, 20, 4.2f, 4.2f, paint);
                 paint.setStyle(Paint.Style.FILL);
                 canvas.drawRoundRect(8.8f, 8.8f, 15.2f, 15.2f, 1.1f, 1.1f, paint);
+                break;
+            case SETTINGS:
+                canvas.drawCircle(12, 12, 3.2f, paint);
+                canvas.drawCircle(12, 12, 6.8f, paint);
+                for (int i = 0; i < 8; i++) {
+                    double angle = i * Math.PI / 4.0;
+                    float cos = (float) Math.cos(angle);
+                    float sin = (float) Math.sin(angle);
+                    canvas.drawLine(12 + cos * 6.8f, 12 + sin * 6.8f, 12 + cos * 9.3f, 12 + sin * 9.3f, paint);
+                }
                 break;
             case SEND:
                 canvas.drawLine(12, 19, 12, 5, paint);

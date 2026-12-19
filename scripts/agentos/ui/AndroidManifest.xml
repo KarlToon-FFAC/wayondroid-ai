@@ -31,6 +31,9 @@
             </intent-filter>
         </activity>
         <activity
+            android:name=".SettingsActivity"
+            android:exported="false" />
+        <activity
             android:name=".VoiceCaptureActivity"
             android:exported="false"
             android:excludeFromRecents="true"

@@ -6,26 +6,29 @@ import android.content.SharedPreferences;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
+import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Shared AgentOS configuration persisted in SharedPreferences and mirrored to
- * {@code agentos-config.json} inside the AgentOS files directory for live host <-> guest sync.
+ * Unified AgentOS in-app configuration persisted in SharedPreferences and mirrored to
+ * {@code agentos-config.json} inside AgentOS's own files directory.
  */
 final class AgentOsConfig {
     static final String FILE_NAME = "agentos-config.json";
+    static final int SPEECH_OFF = 0;
+    static final int SPEECH_REPLIES = 1;
+    static final int SPEECH_ACTIONS_AND_REPLIES = 2;
+
     private static final String PREFS = "agentos_config";
     private static final String KEY_DEFAULT_MODE = "default_conversation_mode";
     private static final String KEY_UPDATED_AT = "updated_at_ms";
+    private static final String CONSOLE_PREFS = "ConsoleActivity";
+    private static final String KEY_ENGLISH = "english";
 
-    private static final Pattern STRING_FIELD = Pattern.compile("\"([a-zA-Z0-9_]+)\"\\s*:\\s*\"([^\"]*)\"");
-    private static final Pattern BOOL_FIELD = Pattern.compile("\"([a-zA-Z0-9_]+)\"\\s*:\\s*(true|false)");
-    private static final Pattern LONG_FIELD = Pattern.compile("\"([a-zA-Z0-9_]+)\"\\s*:\\s*(-?\\d+)");
-
-    private static long lastObservedMtime = -1L;
-    private static long lastAppliedUpdatedAt = -1L;
+        private static final Pattern STRING_FIELD = Pattern.compile("\"([a-zA-Z0-9_]+)\"\\s*:\\s*\"([^\"]*)\"");
+        private static final Pattern BOOL_FIELD = Pattern.compile("\"([a-zA-Z0-9_]+)\"\\s*:\\s*(true|false)");
+        private static final Pattern LONG_FIELD = Pattern.compile("\"([a-zA-Z0-9_]+)\"\\s*:\\s*(-?\\d+)");
 
     enum ConversationMode {
         FREE_TALK("free_talk"),
@@ -59,24 +62,60 @@ final class AgentOsConfig {
             this.defaultConversationMode = defaultConversationMode == null
                     ? ConversationMode.FREE_TALK : defaultConversationMode;
             this.cloudRealtimeVoice = cloudRealtimeVoice;
-            this.speechMode = Math.max(0, Math.min(2, speechMode));
+            this.speechMode = clampSpeechMode(speechMode);
             this.englishUi = englishUi;
             this.updatedAtMs = Math.max(0L, updatedAtMs);
         }
 
         static Snapshot defaults() {
-            return new Snapshot(1, ConversationMode.FREE_TALK, false, 0, false, 0L);
+            return new Snapshot(1, ConversationMode.FREE_TALK, false, SPEECH_OFF, false, 0L);
+        }
+
+        Snapshot withDefaultConversationMode(ConversationMode mode, long nowMs) {
+            return new Snapshot(version, mode, cloudRealtimeVoice, speechMode, englishUi, nowMs);
+        }
+
+        Snapshot withCloudRealtimeVoice(boolean enabled, long nowMs) {
+            return new Snapshot(version, defaultConversationMode, enabled, speechMode, englishUi, nowMs);
+        }
+
+        Snapshot withSpeechMode(int mode, long nowMs) {
+            return new Snapshot(version, defaultConversationMode, cloudRealtimeVoice, mode, englishUi, nowMs);
+        }
+
+        Snapshot withEnglishUi(boolean english, long nowMs) {
+            return new Snapshot(version, defaultConversationMode, cloudRealtimeVoice, speechMode, english, nowMs);
+        }
+
+        @Override public boolean equals(Object other) {
+            if (this == other) return true;
+            if (!(other instanceof Snapshot)) return false;
+            Snapshot that = (Snapshot) other;
+            return version == that.version
+                    && defaultConversationMode == that.defaultConversationMode
+                    && cloudRealtimeVoice == that.cloudRealtimeVoice
+                    && speechMode == that.speechMode
+                    && englishUi == that.englishUi
+                    && updatedAtMs == that.updatedAtMs;
+        }
+
+        @Override public int hashCode() {
+            return Objects.hash(version, defaultConversationMode, cloudRealtimeVoice, speechMode, englishUi, updatedAtMs);
         }
     }
 
     private AgentOsConfig() { }
+
+    static int clampSpeechMode(int mode) {
+        return Math.max(SPEECH_OFF, Math.min(SPEECH_ACTIONS_AND_REPLIES, mode));
+    }
 
     static Snapshot parseJson(String raw) {
         if (raw == null || raw.trim().isEmpty()) return Snapshot.defaults();
         int version = 1;
         ConversationMode mode = ConversationMode.FREE_TALK;
         boolean cloudRealtime = false;
-        int speechMode = 0;
+        int speechMode = SPEECH_OFF;
         boolean englishUi = false;
         long updatedAtMs = 0L;
 
@@ -122,26 +161,33 @@ final class AgentOsConfig {
     }
 
     static ConversationMode defaultConversationMode(Context context) {
-        syncIfChanged(context);
         SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         return ConversationMode.fromWire(prefs.getString(KEY_DEFAULT_MODE, ConversationMode.FREE_TALK.wire));
     }
 
-    static void setDefaultConversationMode(Context context, ConversationMode mode) {
-        ConversationMode resolved = mode == null ? ConversationMode.FREE_TALK : mode;
-        saveFromGuest(
-                context,
-                resolved,
+    static boolean englishUi(Context context) {
+        return context.getSharedPreferences(CONSOLE_PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ENGLISH, false);
+    }
+
+    static Snapshot load(Context context) {
+        SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        ConversationMode mode = ConversationMode.fromWire(
+                prefs.getString(KEY_DEFAULT_MODE, ConversationMode.FREE_TALK.wire));
+        long updatedAt = prefs.getLong(KEY_UPDATED_AT, 0L);
+        return new Snapshot(
+                1,
+                mode,
                 RealtimeAudio.enabled(context),
                 SpeechGuide.mode(context),
-                context.getSharedPreferences("ConsoleActivity", Context.MODE_PRIVATE).getBoolean("english", false)
+                englishUi(context),
+                updatedAt
         );
     }
 
-    static void saveFromGuest(Context context, ConversationMode mode, boolean cloudRealtime,
-                              int speechMode, boolean englishUi) {
+    static Snapshot save(Context context, ConversationMode mode, boolean cloudRealtime,
+                         int speechMode, boolean englishUi) {
         ConversationMode resolved = mode == null ? ConversationMode.FREE_TALK : mode;
-        int clampedSpeech = Math.max(0, Math.min(2, speechMode));
+        int clampedSpeech = clampSpeechMode(speechMode);
         long now = System.currentTimeMillis();
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit()
@@ -150,9 +196,9 @@ final class AgentOsConfig {
                 .apply();
         RealtimeAudio.setEnabled(context, cloudRealtime);
         SpeechGuide.configure(context, clampedSpeech);
-        context.getSharedPreferences("ConsoleActivity", Context.MODE_PRIVATE)
+        context.getSharedPreferences(CONSOLE_PREFS, Context.MODE_PRIVATE)
                 .edit()
-                .putBoolean("english", englishUi)
+                .putBoolean(KEY_ENGLISH, englishUi)
                 .apply();
         if (!cloudRealtime && VoiceSessionService.isRealtimeActive()) {
             VoiceSessionService.end(context);
@@ -161,52 +207,27 @@ final class AgentOsConfig {
         File target = new File(context.getFilesDir(), FILE_NAME);
         try {
             AgentFiles.publish(target, toJson(snapshot).getBytes(StandardCharsets.UTF_8));
-            lastObservedMtime = target.lastModified();
-            lastAppliedUpdatedAt = now;
         } catch (IOException ignored) { }
+        return snapshot;
     }
 
-    /**
-     * Checks {@code agentos-config.json} for host-published updates and applies them live.
-     * Safe to call from polling loops (stat-cached by mtime).
-     */
-    static boolean syncIfChanged(Context context) {
-        File file = new File(context.getFilesDir(), FILE_NAME);
-        if (!file.isFile()) return false;
-        long mtime = file.lastModified();
-        if (mtime == lastObservedMtime) return false;
-        lastObservedMtime = mtime;
-        try {
-            if (file.length() > 16 * 1024 || Files.isSymbolicLink(file.toPath())) return false;
-            String raw = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
-            Snapshot snapshot = parseJson(raw);
-            SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-            long localUpdated = Math.max(lastAppliedUpdatedAt, prefs.getLong(KEY_UPDATED_AT, 0L));
-            if (snapshot.updatedAtMs > 0L && snapshot.updatedAtMs < localUpdated) {
-                return false;
-            }
-            prefs.edit()
-                    .putString(KEY_DEFAULT_MODE, snapshot.defaultConversationMode.wire)
-                    .putLong(KEY_UPDATED_AT, snapshot.updatedAtMs)
-                    .apply();
-            boolean prevRealtime = RealtimeAudio.enabled(context);
-            if (prevRealtime != snapshot.cloudRealtimeVoice) {
-                RealtimeAudio.setEnabled(context, snapshot.cloudRealtimeVoice);
-                if (!snapshot.cloudRealtimeVoice && VoiceSessionService.isRealtimeActive()) {
-                    VoiceSessionService.end(context);
-                }
-            }
-            if (SpeechGuide.mode(context) != snapshot.speechMode) {
-                SpeechGuide.configure(context, snapshot.speechMode);
-            }
-            SharedPreferences consolePrefs = context.getSharedPreferences("ConsoleActivity", Context.MODE_PRIVATE);
-            if (consolePrefs.getBoolean("english", false) != snapshot.englishUi) {
-                consolePrefs.edit().putBoolean("english", snapshot.englishUi).apply();
-            }
-            lastAppliedUpdatedAt = snapshot.updatedAtMs;
-            return true;
-        } catch (IOException ignored) {
-            return false;
-        }
+    static Snapshot setDefaultConversationMode(Context context, ConversationMode mode) {
+        Snapshot current = load(context);
+        return save(context, mode, current.cloudRealtimeVoice, current.speechMode, current.englishUi);
+    }
+
+    static Snapshot setCloudRealtimeVoice(Context context, boolean enabled) {
+        Snapshot current = load(context);
+        return save(context, current.defaultConversationMode, enabled, current.speechMode, current.englishUi);
+    }
+
+    static Snapshot setSpeechMode(Context context, int speechMode) {
+        Snapshot current = load(context);
+        return save(context, current.defaultConversationMode, current.cloudRealtimeVoice, speechMode, current.englishUi);
+    }
+
+    static Snapshot setEnglishUi(Context context, boolean englishUi) {
+        Snapshot current = load(context);
+        return save(context, current.defaultConversationMode, current.cloudRealtimeVoice, current.speechMode, englishUi);
     }
 }

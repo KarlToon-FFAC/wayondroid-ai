@@ -27,11 +27,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.hexadecinull.vineos.BuildConfig
-import com.hexadecinull.vineos.data.models.ConversationMode
 import com.hexadecinull.vineos.data.models.GuestResolution
 import com.hexadecinull.vineos.data.models.NavButtonsMode
 import com.hexadecinull.vineos.data.models.ScreenFit
-import com.hexadecinull.vineos.data.models.SpeechBroadcastMode
 import com.hexadecinull.vineos.shizuku.ShizukuStatus
 import com.hexadecinull.vineos.ui.components.AppUpdateSection
 import com.hexadecinull.vineos.ui.components.StorageSizePicker
@@ -54,10 +52,6 @@ data class AppSettings(
     val avoidCutout: Boolean = false,
     val guestNetwork: Boolean = true,
     val gpuAcceleration: Boolean = false,
-    val defaultConversationMode: ConversationMode = ConversationMode.FREE_TALK,
-    val cloudRealtimeVoice: Boolean = false,
-    val speechBroadcastMode: SpeechBroadcastMode = SpeechBroadcastMode.OFF,
-    val agentOsEnglishUi: Boolean = false,
     val dualVolumeVoiceShortcut: Boolean = true,
 )
 
@@ -99,53 +93,11 @@ fun SettingsScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(bottom = 24.dp)
         ) {
-            SettingsSection(title = "语音与对话配置") {
-                ChoiceSettingsItem(
-                    icon = Icons.Outlined.RecordVoiceOver,
-                    title = "默认对话模式",
-                    options = ConversationMode.entries,
-                    selected = settings.defaultConversationMode,
-                    label = { it.label },
-                    description = { it.description },
-                    onSelect = { onSettingsChange(settings.copy(defaultConversationMode = it)) },
-                )
-                Text(
-                    "长按悬浮球始终直接进入「按住说话」对话模式（默认静音，按住悬浮球开麦，松开静音），不会修改此默认项。修改后自动同步至容器内 AgentOS 实时生效。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                )
-                SwitchSettingsItem(
-                    icon = Icons.Outlined.CloudQueue,
-                    title = "ChatGPT 云端实时语音",
-                    subtitle = "开启后语音会话使用 ChatGPT 云端实时双向语音（同步至 AgentOS）",
-                    checked = settings.cloudRealtimeVoice,
-                    onCheckedChange = { onSettingsChange(settings.copy(cloudRealtimeVoice = it)) },
-                )
-                ChoiceSettingsItem(
-                    icon = Icons.Outlined.VolumeUp,
-                    title = "语音播报模式",
-                    options = SpeechBroadcastMode.entries,
-                    selected = settings.speechBroadcastMode,
-                    label = { it.label },
-                    description = { it.description },
-                    onSelect = { onSettingsChange(settings.copy(speechBroadcastMode = it)) },
-                )
-                SwitchSettingsItem(
-                    icon = Icons.Outlined.Translate,
-                    title = "AgentOS 英文界面",
-                    subtitle = "切换容器内 AgentOS 悬浮球、语音胶囊与控制台语言",
-                    checked = settings.agentOsEnglishUi,
-                    onCheckedChange = { onSettingsChange(settings.copy(agentOsEnglishUi = it)) },
-                )
-                MicrophonePermissionSettings()
-            }
-
-            SettingsSection(title = "快捷操作") {
+            SettingsSection(title = "快捷操作与权限") {
                 SwitchSettingsItem(
                     icon = Icons.Outlined.Keyboard,
                     title = "双音量键切换语音模式",
-                    subtitle = "同时按下音量+与音量-快速启动或退出语音模式（按默认对话模式启动）",
+                    subtitle = "同时按下音量+与音量-快速启动或退出 AgentOS 语音模式",
                     checked = settings.dualVolumeVoiceShortcut,
                     onCheckedChange = { onSettingsChange(settings.copy(dualVolumeVoiceShortcut = it)) },
                 )
@@ -155,6 +107,7 @@ fun SettingsScreen(
                     subtitle = "Put an app from an instance on your home screen",
                     onClick = onOpenShortcuts,
                 )
+                MicrophonePermissionSettings()
             }
 
             SettingsSection(title = "应用更新") {

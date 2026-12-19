@@ -42,6 +42,7 @@ public final class GuestAccessibilityService extends AccessibilityService {
     private File claimed;
     private File response;
     private File marker;
+    private static volatile boolean serviceConnected;
     private boolean connected;
     private boolean gesturePending;
     private long lastHeartbeat;
@@ -57,6 +58,7 @@ public final class GuestAccessibilityService extends AccessibilityService {
         response = new File(getFilesDir(), "a11y.response");
         marker = new File(getFilesDir(), "a11y.enabled");
         connected = true;
+        serviceConnected = true;
         gesturePending = false;
         lastHeartbeat = SystemClock.uptimeMillis() - 2000;
         if (approval != null) approval.close();
@@ -96,8 +98,13 @@ public final class GuestAccessibilityService extends AccessibilityService {
 
     @Override public void onInterrupt() { }
 
+    static boolean isConnected() {
+        return serviceConnected;
+    }
+
     private void disconnect() {
         connected = false;
+        serviceConnected = false;
         handler.removeCallbacks(poll);
         if (marker != null) marker.delete();
         if (approval != null) {
@@ -155,10 +162,9 @@ public final class GuestAccessibilityService extends AccessibilityService {
             }
             lastHeartbeat = now;
         }
-        AgentOsConfig.syncIfChanged(this);
         boolean awaitingApproval = approval.update(!gesturePending);
         consumeSwitch(awaitingApproval || (feedback != null && feedback.isPermissionWindow()));
-        boolean consoleForeground = ConsoleActivity.isForeground();
+        boolean consoleForeground = ConsoleActivity.isForeground() || SettingsActivity.isForeground();
         if (floating != null) floating.setSuppressed(awaitingApproval || consoleForeground);
         if (feedback != null) {
             if (feedback.isPermissionWindow() && now - lastPermissionCheck >= 500) refreshPermissionWindow();

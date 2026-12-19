@@ -7,14 +7,11 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
-import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import com.hexadecinull.vineos.data.models.ConversationMode
 import com.hexadecinull.vineos.data.models.GuestResolution
 import com.hexadecinull.vineos.data.models.NavButtonsMode
 import com.hexadecinull.vineos.data.models.ScreenFit
-import com.hexadecinull.vineos.data.models.SpeechBroadcastMode
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.IOException
 import javax.inject.Inject
@@ -43,11 +40,6 @@ class AppPreferences @Inject constructor(@ApplicationContext private val context
         val AVOID_CUTOUT = booleanPreferencesKey("avoid_cutout")
         val GUEST_NETWORK = booleanPreferencesKey("guest_network")
         val GPU_ACCELERATION = booleanPreferencesKey("gpu_acceleration")
-        val DEFAULT_CONVERSATION_MODE = stringPreferencesKey("default_conversation_mode")
-        val CLOUD_REALTIME_VOICE = booleanPreferencesKey("cloud_realtime_voice")
-        val SPEECH_BROADCAST_MODE = intPreferencesKey("speech_broadcast_mode")
-        val AGENTOS_ENGLISH_UI = booleanPreferencesKey("agentos_english_ui")
-        val AGENTOS_CONFIG_UPDATED_AT = longPreferencesKey("agentos_config_updated_at")
         val DUAL_VOLUME_VOICE_SHORTCUT = booleanPreferencesKey("dual_volume_voice_shortcut")
     }
 
@@ -109,26 +101,6 @@ class AppPreferences @Inject constructor(@ApplicationContext private val context
         .catchIO()
         .map { it[Keys.GPU_ACCELERATION] ?: false }
 
-    val defaultConversationMode: Flow<ConversationMode> = store.data
-        .catchIO()
-        .map { ConversationMode.fromWire(it[Keys.DEFAULT_CONVERSATION_MODE]) }
-
-    val cloudRealtimeVoice: Flow<Boolean> = store.data
-        .catchIO()
-        .map { it[Keys.CLOUD_REALTIME_VOICE] ?: false }
-
-    val speechBroadcastMode: Flow<SpeechBroadcastMode> = store.data
-        .catchIO()
-        .map { SpeechBroadcastMode.fromCode(it[Keys.SPEECH_BROADCAST_MODE] ?: SpeechBroadcastMode.OFF.code) }
-
-    val agentOsEnglishUi: Flow<Boolean> = store.data
-        .catchIO()
-        .map { it[Keys.AGENTOS_ENGLISH_UI] ?: false }
-
-    val agentOsConfigUpdatedAtMs: Flow<Long> = store.data
-        .catchIO()
-        .map { it[Keys.AGENTOS_CONFIG_UPDATED_AT] ?: 0L }
-
     val dualVolumeVoiceShortcut: Flow<Boolean> = store.data
         .catchIO()
         .map { it[Keys.DUAL_VOLUME_VOICE_SHORTCUT] ?: true }
@@ -158,20 +130,6 @@ class AppPreferences @Inject constructor(@ApplicationContext private val context
     suspend fun setGuestNetwork(value: Boolean) = store.edit { it[Keys.GUEST_NETWORK] = value }
 
     suspend fun setGpuAcceleration(value: Boolean) = store.edit { it[Keys.GPU_ACCELERATION] = value }
-
-    suspend fun setDefaultConversationMode(value: ConversationMode) = store.edit {
-        it[Keys.DEFAULT_CONVERSATION_MODE] = value.wire
-    }
-
-    suspend fun setCloudRealtimeVoice(value: Boolean) = store.edit { it[Keys.CLOUD_REALTIME_VOICE] = value }
-
-    suspend fun setSpeechBroadcastMode(value: SpeechBroadcastMode) = store.edit {
-        it[Keys.SPEECH_BROADCAST_MODE] = value.code
-    }
-
-    suspend fun setAgentOsEnglishUi(value: Boolean) = store.edit { it[Keys.AGENTOS_ENGLISH_UI] = value }
-
-    suspend fun setAgentOsConfigUpdatedAtMs(value: Long) = store.edit { it[Keys.AGENTOS_CONFIG_UPDATED_AT] = value }
 
     suspend fun setDualVolumeVoiceShortcut(value: Boolean) = store.edit { it[Keys.DUAL_VOLUME_VOICE_SHORTCUT] = value }
 

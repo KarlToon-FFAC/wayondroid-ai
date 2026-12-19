@@ -117,6 +117,7 @@ final class FloatingConsole {
     private String draft = "";
     private boolean sending;
     private boolean taskRunning;
+    private static volatile FloatingConsole activeInstance;
     private boolean permissionActivityOpen;
     private boolean suppressed;
     private boolean closed;
@@ -140,6 +141,7 @@ final class FloatingConsole {
 
     void show() {
         if (ball != null || closed) return;
+        activeInstance = this;
         Rect safe = safeBounds();
         restX = clamp(position.getInt("x", safe.right - ballWidth), safe.left, safe.right - ballWidth);
         ballParams.x = restX;
@@ -238,6 +240,7 @@ final class FloatingConsole {
     }
 
     void close() {
+        if (activeInstance == this) activeInstance = null;
         closed = true;
         ballDrag.cancelHold();
         VoiceSessionService.removeListener(voiceChanged);
@@ -282,7 +285,7 @@ final class FloatingConsole {
         buildActions();
 
         Rect safe = safeBounds();
-        int width = Math.min(dp(224), safe.width());
+        int width = Math.min(dp(268), safe.width());
         panelParams = overlayParams(width, -2, false);
         positionMenu(safe);
         if (attachPanel()) observeTask();
@@ -294,6 +297,7 @@ final class FloatingConsole {
         addAction(first, FloatingIcon.Kind.MICROPHONE, label("语音", "Voice"), GLASS_ICON, this::openVoiceSession);
         addAction(first, FloatingIcon.Kind.KEYBOARD, label("打字", "Type"), GLASS_ICON, () -> openComposer(true));
         addAction(first, FloatingIcon.Kind.NEW_CHAT, label("新对话", "New chat"), GLASS_ICON, this::startNewChat);
+        addAction(first, FloatingIcon.Kind.SETTINGS, label("设置", "Settings"), GLASS_ICON, this::openSettings);
         addAction(first, FloatingIcon.Kind.OPEN, label("打开 AgentOS", "Open AgentOS"), GLASS_ICON, this::openAgentOs);
         boolean voiceActive = VoiceSessionService.isRunning();
         if (taskRunning || voiceActive) {
@@ -720,6 +724,42 @@ final class FloatingConsole {
         }
     }
 
+    private void openSettings() {
+        dismissPanel(false);
+        Intent intent = new Intent(context, SettingsActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        try {
+            context.startActivity(intent);
+        } catch (ActivityNotFoundException | SecurityException error) {
+            notifyUser(label("无法打开 AgentOS 设置", "Could not open AgentOS Settings"));
+        }
+    }
+
+    static void resetSavedPosition(Context context) {
+        context.getSharedPreferences("floating_console", Context.MODE_PRIVATE)
+                .edit()
+                .remove("x")
+                .remove("y")
+                .apply();
+        FloatingConsole active = activeInstance;
+        if (active != null) {
+            active.main.post(active::resetPositionLive);
+        }
+    }
+
+    private void resetPositionLive() {
+        if (closed || ballHost == null) return;
+        cancelSnap();
+        tucked = false;
+        Rect safe = safeBounds();
+        restX = clamp(safe.right - ballWidth, safe.left, safe.right - ballWidth);
+        ballParams.x = restX;
+        ballParams.y = clamp(safe.top + dp(156), safe.top, safe.bottom - ballHeight);
+        window.updateViewLayout(ballHost, ballParams);
+        showTelemetry();
+        wakeBall();
+    }
+
     void openVoiceSession() {
         openVoiceSession(false);
     }
@@ -856,7 +896,7 @@ final class FloatingConsole {
     }
 
     private boolean canOpen() {
-        return !closed && !permissionActivityOpen && !suppressed && !ConsoleActivity.isForeground();
+        return !closed && !permissionActivityOpen && !suppressed && !ConsoleActivity.isForeground() && !SettingsActivity.isForeground();
     }
 
     private boolean canHoldToListen() {
