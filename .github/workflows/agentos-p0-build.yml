@@ -213,6 +213,40 @@ jobs:
           } > dist/BUILD_INFO.txt
           cat dist/BUILD_INFO.txt
 
+      - name: Generate AgentOS.apk incremental delta patches
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          apksigner="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          python3 scripts/agentos/delta/generate_ci_deltas.py \
+            --new-apk dist/AgentOS.apk \
+            --out-dir dist \
+            --repo "$GITHUB_REPOSITORY" \
+            --version-code "$VERSION_CODE" \
+            --version-name "$VERSION_NAME" \
+            --max-baselines 5 \
+            --max-ratio 0.50 \
+            --apksigner "$apksigner"
+          (
+            cd dist
+            shopt -s nullglob
+            sum_files=(wayondroid-ai-p0-voice.apk wayondroid-ai-p0-debug.apk AgentOS.apk)
+            if [[ -f AGENTOS_DELTA.json ]]; then
+              sum_files+=(AGENTOS_DELTA.json)
+            fi
+            for patch_file in agentos-delta-*.agdelta; do
+              sum_files+=("$patch_file")
+            done
+            sha256sum "${sum_files[@]}" > SHA256SUMS.txt
+          )
+          cat dist/SHA256SUMS.txt
+          if [[ -s dist/AGENTOS_DELTA_SUMMARY.md ]]; then
+            echo "--- Delta summary ---"
+            cat dist/AGENTOS_DELTA_SUMMARY.md
+          fi
+
       - name: Upload APK and validation artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -260,11 +294,28 @@ jobs:
             printf -- '- **Debug Host APK**: `wayondroid-ai-p0-debug.apk` (`com.hexadecinull.vineos.debug`, version `%s`, cert SHA-256 `%s`)\n' "$version_name" "$signing_cert_sha256"
             printf -- '- **VersionCode**: `%s`\n' "$version_code"
             printf -- '- **Commit**: `%s`\n' "$short_commit"
-            printf -- '- **Guest AgentOS APK**: `AgentOS.apk` (`ai.agentos.console`, versionCode `%s`, offline Vosk bundled: `%s`)\n\n' "$agentos_version_code" "$agentos_vosk_bundled"
-            printf 'Software-rendering baseline; GPU libraries and Guest ROM are not included.\n'
+            printf -- '- **Guest AgentOS APK**: `AgentOS.apk` (`ai.agentos.console`, versionCode `%s`, offline Vosk bundled: `%s`)\n' "$agentos_version_code" "$agentos_vosk_bundled"
+            if [[ -s dist/AGENTOS_DELTA_SUMMARY.md ]]; then
+              cat dist/AGENTOS_DELTA_SUMMARY.md
+            fi
+            printf '\nSoftware-rendering baseline; GPU libraries and Guest ROM are not included.\n'
           } > dist/RELEASE_NOTES.md
+          release_assets=(
+            dist/wayondroid-ai-p0-voice.apk
+            dist/wayondroid-ai-p0-debug.apk
+            dist/AgentOS.apk
+            dist/SHA256SUMS.txt
+            dist/BUILD_INFO.txt
+          )
+          if [[ -f dist/AGENTOS_DELTA.json ]]; then
+            release_assets+=(dist/AGENTOS_DELTA.json)
+          fi
+          shopt -s nullglob
+          for patch_file in dist/agentos-delta-*.agdelta; do
+            release_assets+=("$patch_file")
+          done
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "AgentOS P0 ${version_name%-debug}" --prerelease \
             --notes-file dist/RELEASE_NOTES.md \
-            dist/wayondroid-ai-p0-voice.apk dist/wayondroid-ai-p0-debug.apk dist/AgentOS.apk dist/SHA256SUMS.txt dist/BUILD_INFO.txt
+            "${release_assets[@]}"
           echo "Release: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$tag" >> "$GITHUB_STEP_SUMMARY"

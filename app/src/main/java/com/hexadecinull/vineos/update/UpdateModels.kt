@@ -53,6 +53,9 @@ data class ReleaseCandidate(
     val agentOsApkUrl: String? = null,
     val agentOsApkSize: Long? = null,
     val agentOsApkSha256: String? = null,
+    val agentOsDeltaManifestUrl: String? = null,
+    val agentOsDeltaAssetUrls: Map<String, String> = emptyMap(),
+    val agentOsDeltaAssetSha256s: Map<String, String> = emptyMap(),
     val versionCode: Int? = null,
     val versionName: String? = null,
     val commitSha: String? = null,
@@ -151,6 +154,13 @@ sealed interface GuestAgentOsSyncStatus {
     data object Checking : GuestAgentOsSyncStatus
     data class Downloading(
         val downloadedBytes: Long,
+        val totalBytes: Long,
+        val isDelta: Boolean = false,
+        val savedBytes: Long = 0L,
+        val note: String? = null,
+    ) : GuestAgentOsSyncStatus
+    data class Patching(
+        val processedBytes: Long,
         val totalBytes: Long,
     ) : GuestAgentOsSyncStatus
     data object Installing : GuestAgentOsSyncStatus

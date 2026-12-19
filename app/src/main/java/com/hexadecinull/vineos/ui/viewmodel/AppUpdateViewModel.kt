@@ -223,15 +223,41 @@ class AppUpdateViewModel @Inject constructor(
                     return@launch
                 }
 
-                val apkFile = updateManager.downloadAndVerifyAgentOsApk(candidate) { downloaded, total ->
-                    _uiState.update {
-                        it.copy(
-                            guestSyncStatus = GuestAgentOsSyncStatus.Downloading(
-                                downloadedBytes = downloaded,
-                                totalBytes = total,
-                            ),
-                        )
-                    }
+                val rootlessStorageDirs = allInstances
+                    .filter { vmManager.isRootless(it.id) }
+                    .map { File(it.storagePath) }
+                val downloadResult = updateManager.downloadAndVerifyAgentOsApkWithDelta(
+                    candidate = candidate,
+                    instanceStorageDirs = rootlessStorageDirs,
+                    onDownloadProgress = { downloaded, total, isDelta, savedBytes, note ->
+                        _uiState.update {
+                            it.copy(
+                                guestSyncStatus = GuestAgentOsSyncStatus.Downloading(
+                                    downloadedBytes = downloaded,
+                                    totalBytes = total,
+                                    isDelta = isDelta,
+                                    savedBytes = savedBytes,
+                                    note = note,
+                                ),
+                            )
+                        }
+                    },
+                    onPatchProgress = { processed, total ->
+                        _uiState.update {
+                            it.copy(
+                                guestSyncStatus = GuestAgentOsSyncStatus.Patching(
+                                    processedBytes = processed,
+                                    totalBytes = total,
+                                ),
+                            )
+                        }
+                    },
+                )
+                val apkFile = downloadResult.apkFile
+                val deltaSummary = if (downloadResult.usedDelta) {
+                    "（增量下载 ${formatCompactSize(downloadResult.downloadedBytes)}，节省 ${formatCompactSize(downloadResult.savedBytes)}）"
+                } else {
+                    ""
                 }
                 val inspected = ApkVerifier.inspectAgentOsApk(apkFile).copy(
                     versionCode = candidate.agentOsVersionCode,
@@ -287,7 +313,7 @@ class AppUpdateViewModel @Inject constructor(
                                     )
                                     val suffix = if (queuedStopped > 0) "，并已写入 $queuedStopped 个未启动实例待装队列" else ""
                                     _uiState.update {
-                                        it.copy(guestSyncStatus = GuestAgentOsSyncStatus.Success("$msg$suffix"))
+                                        it.copy(guestSyncStatus = GuestAgentOsSyncStatus.Success("$msg$suffix$deltaSummary"))
                                     }
                                 },
                                 onFailure = { err ->
@@ -333,7 +359,7 @@ class AppUpdateViewModel @Inject constructor(
                         _uiState.update {
                             it.copy(
                                 guestSyncStatus = GuestAgentOsSyncStatus.Success(
-                                    "已将最新版 AgentOS.apk 写入 $queuedCount 个未启动实例的待装队列，下次启动实例时将自动静默更新",
+                                    "已将最新版 AgentOS.apk 写入 $queuedCount 个未启动实例的待装队列，下次启动实例时将自动静默更新$deltaSummary",
                                 ),
                             )
                         }
@@ -378,5 +404,12 @@ class AppUpdateViewModel @Inject constructor(
             if (res.isSuccess) count++
         }
         return count
+    }
+
+    private fun formatCompactSize(bytes: Long): String {
+        if (bytes < 1024L) return "$bytes B"
+        val kb = bytes / 1024.0
+        if (kb < 1024.0) return String.format("%.1f KB", kb)
+        return String.format("%.1f MB", kb / 1024.0)
     }
 }

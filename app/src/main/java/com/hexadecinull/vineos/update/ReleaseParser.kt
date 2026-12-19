@@ -52,6 +52,14 @@ object ReleaseParser {
         val agentOsAsset = release.assets.firstOrNull { isAgentOsApkName(it.name) }
         val buildInfoAsset = release.assets.firstOrNull { it.name.equals("BUILD_INFO.txt", ignoreCase = true) }
         val sha256Asset = release.assets.firstOrNull { it.name.equals("SHA256SUMS.txt", ignoreCase = true) }
+        val deltaManifestAsset = release.assets.firstOrNull {
+            it.name.equals(AgentOsDeltaPlanner.DELTA_MANIFEST_FILENAME, ignoreCase = true)
+        }
+        val deltaAssets = release.assets.filter { it.name.endsWith(".agdelta", ignoreCase = true) }
+        val deltaAssetUrls = deltaAssets.associate { it.name to it.browserDownloadUrl }
+        val deltaAssetSha256s = deltaAssets.mapNotNull { asset ->
+            normalizeSha256(asset.digest)?.let { asset.name to it }
+        }.toMap()
         val tagCommit = p0TagCommitRegex.find(release.tagName)?.groupValues?.getOrNull(1)?.lowercase()
 
         return ReleaseCandidate(
@@ -71,6 +79,9 @@ object ReleaseParser {
             agentOsApkUrl = agentOsAsset?.browserDownloadUrl,
             agentOsApkSize = agentOsAsset?.size,
             agentOsApkSha256 = normalizeSha256(agentOsAsset?.digest),
+            agentOsDeltaManifestUrl = deltaManifestAsset?.browserDownloadUrl,
+            agentOsDeltaAssetUrls = deltaAssetUrls,
+            agentOsDeltaAssetSha256s = deltaAssetSha256s,
             commitSha = tagCommit,
         )
     }
@@ -150,6 +161,12 @@ object ReleaseParser {
         val isVoiceAsset = candidate.hostApkName.contains("voice", ignoreCase = true)
         val hostSum = candidate.hostApkSha256 ?: sha256Sums[candidate.hostApkName]
         val agentOsSum = candidate.agentOsApkSha256 ?: candidate.agentOsApkName?.let { sha256Sums[it] }
+        val mergedDeltaSha256s = buildMap {
+            putAll(candidate.agentOsDeltaAssetSha256s)
+            for (name in candidate.agentOsDeltaAssetUrls.keys) {
+                sha256Sums[name]?.let { put(name, it) }
+            }
+        }
         val resolvedVersionName = if (isVoiceAsset) {
             buildInfo?.voiceVersionName ?: buildInfo?.versionName ?: candidate.versionName
         } else {
@@ -163,6 +180,7 @@ object ReleaseParser {
         return candidate.copy(
             hostApkSha256 = hostSum,
             agentOsApkSha256 = agentOsSum,
+            agentOsDeltaAssetSha256s = mergedDeltaSha256s,
             versionCode = buildInfo?.versionCode ?: candidate.versionCode,
             versionName = resolvedVersionName,
             commitSha = buildInfo?.commitSha ?: candidate.commitSha,

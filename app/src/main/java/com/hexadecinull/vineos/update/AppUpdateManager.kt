@@ -12,6 +12,7 @@ import java.io.File
 import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -21,6 +22,14 @@ import okhttp3.Request
 data class UpdateCheckOutcome(
     val candidate: ReleaseCandidate,
     val availability: UpdateAvailability,
+)
+
+data class AgentOsDownloadResult(
+    val apkFile: File,
+    val usedDelta: Boolean,
+    val downloadedBytes: Long,
+    val savedBytes: Long,
+    val fallbackReason: String? = null,
 )
 
 sealed interface DownloadOutcome {
@@ -45,6 +54,9 @@ class AppUpdateManager @Inject constructor(
 
     private val updatesDir: File
         get() = File(context.cacheDir, "updates").apply { mkdirs() }
+
+    private val agentOsBaselineCacheDir: File
+        get() = File(context.filesDir, "agentos-cache").apply { mkdirs() }
 
     fun getInstalledCertShortFingerprint(): String {
         val cert = ApkVerifier.getInstalledSigningCerts(context).firstOrNull()
@@ -151,6 +163,168 @@ class AppUpdateManager @Inject constructor(
                     throw IOException(sig.reason)
                 }
             }
+        } catch (t: Throwable) {
+            partFile.delete()
+            throw t
+        }
+    }
+
+    suspend fun downloadAndVerifyAgentOsApkWithDelta(
+        candidate: ReleaseCandidate,
+        instanceStorageDirs: List<File>,
+        onDownloadProgress: (downloadedBytes: Long, totalBytes: Long, isDelta: Boolean, savedBytes: Long, note: String?) -> Unit,
+        onPatchProgress: (processedBytes: Long, totalBytes: Long) -> Unit,
+    ): AgentOsDownloadResult = withContext(Dispatchers.IO) {
+        val fullUrl = candidate.agentOsApkUrl ?: throw IOException("当前 Release 未附带 AgentOS.apk")
+        cleanOldUpdateFiles(prefix = "agentos-")
+        val safeTag = candidate.tagName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val targetFile = File(updatesDir, "agentos-${safeTag}.apk")
+
+        var fallbackReason: String? = null
+        val manifestUrl = candidate.agentOsDeltaManifestUrl
+        if (!manifestUrl.isNullOrBlank() && candidate.agentOsDeltaAssetUrls.isNotEmpty()) {
+            val patchFile = File(updatesDir, "agentos-delta-${safeTag}.agdelta")
+            try {
+                val manifestRaw = fetchText(manifestUrl, isGitHubApi = false)
+                val manifest = AgentOsDeltaPlanner.parseManifest(manifestRaw)
+                if (manifest != null) {
+                    val expectedFullSha = candidate.agentOsApkSha256
+                    if (!expectedFullSha.isNullOrBlank() &&
+                        !ReleaseParser.verifySha256(manifest.toSha256, expectedFullSha)
+                    ) {
+                        throw IOException("增量清单目标摘要与 Release 不一致")
+                    }
+                    val baselines = AgentOsDeltaPlanner.findBaselineApkFiles(
+                        cacheDir = agentOsBaselineCacheDir,
+                        instanceStorageDirs = instanceStorageDirs,
+                    )
+                    val plan = AgentOsDeltaPlanner.selectDeltaPlan(
+                        manifest = manifest,
+                        deltaAssetUrls = candidate.agentOsDeltaAssetUrls,
+                        sha256Sums = candidate.agentOsDeltaAssetSha256s,
+                        baselineFiles = baselines,
+                    )
+                    if (plan != null) {
+                        onDownloadProgress(0L, plan.patch.patchSize, true, plan.savedBytes, null)
+                        downloadFile(
+                            url = plan.patchDownloadUrl,
+                            destFile = patchFile,
+                            fallbackTotalBytes = plan.patch.patchSize,
+                        ) { downloaded, total ->
+                            onDownloadProgress(downloaded, total, true, plan.savedBytes, null)
+                        }
+                        val actualPatchSha = ApkVerifier.computeFileSha256(patchFile)
+                        if (!ReleaseParser.verifySha256(actualPatchSha, plan.expectedPatchSha256)) {
+                            throw IOException("增量补丁 SHA-256 校验失败")
+                        }
+                        onPatchProgress(0L, manifest.toSize)
+                        AgentOsDeltaPatcher.apply(
+                            baselineFile = plan.baseline.file,
+                            patchFile = patchFile,
+                            outputFile = targetFile,
+                            onProgress = onPatchProgress,
+                        )
+                        val targetSha = ApkVerifier.computeFileSha256(targetFile)
+                        val requiredSha = candidate.agentOsApkSha256 ?: manifest.toSha256
+                        if (!ReleaseParser.verifySha256(targetSha, requiredSha)) {
+                            throw IOException("还原后 AgentOS.apk 校验失败")
+                        }
+                        if (candidate.agentOsVoskBundled == true) {
+                            val inspected = ApkVerifier.inspectAgentOsApk(targetFile)
+                            if (!inspected.hasVoskBundle) {
+                                throw IOException("还原后 AgentOS.apk 缺少离线 Vosk 语音包")
+                            }
+                        }
+                        patchFile.delete()
+                        updateBaselineCache(targetFile)
+                        return@withContext AgentOsDownloadResult(
+                            apkFile = targetFile,
+                            usedDelta = true,
+                            downloadedBytes = plan.patch.patchSize,
+                            savedBytes = plan.savedBytes,
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                patchFile.delete()
+                targetFile.delete()
+                throw e
+            } catch (t: Throwable) {
+                patchFile.delete()
+                targetFile.delete()
+                fallbackReason = t.message?.take(60) ?: "增量还原异常"
+            }
+        }
+
+        val fallbackNote = fallbackReason?.let { "增量更新不可用（$it），已自动回退全量下载" }
+        onDownloadProgress(0L, candidate.agentOsApkSize ?: 0L, false, 0L, fallbackNote)
+        val fullFile = downloadFullAgentOsApkInternal(
+            url = fullUrl,
+            targetFile = targetFile,
+            fallbackTotalBytes = candidate.agentOsApkSize ?: 0L,
+            expectedSha = candidate.agentOsApkSha256,
+        ) { downloaded, total ->
+            onDownloadProgress(downloaded, total, false, 0L, fallbackNote)
+        }
+        updateBaselineCache(fullFile)
+        AgentOsDownloadResult(
+            apkFile = fullFile,
+            usedDelta = false,
+            downloadedBytes = fullFile.length(),
+            savedBytes = 0L,
+            fallbackReason = fallbackReason,
+        )
+    }
+
+    private fun updateBaselineCache(verifiedApk: File) {
+        runCatching {
+            val dir = agentOsBaselineCacheDir
+            val cacheFile = File(dir, AgentOsDeltaPlanner.BASELINE_CACHE_FILENAME)
+            val tmpFile = File(dir, "${AgentOsDeltaPlanner.BASELINE_CACHE_FILENAME}.tmp")
+            verifiedApk.copyTo(tmpFile, overwrite = true)
+            if (cacheFile.exists()) cacheFile.delete()
+            if (!tmpFile.renameTo(cacheFile)) {
+                tmpFile.copyTo(cacheFile, overwrite = true)
+                tmpFile.delete()
+            }
+            dir.listFiles()?.forEach { f ->
+                if (f.isFile && f.name != AgentOsDeltaPlanner.BASELINE_CACHE_FILENAME) {
+                    f.delete()
+                }
+            }
+        }
+    }
+
+    private suspend fun downloadFullAgentOsApkInternal(
+        url: String,
+        targetFile: File,
+        fallbackTotalBytes: Long,
+        expectedSha: String?,
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
+    ): File {
+        val partFile = File(targetFile.parentFile ?: updatesDir, "${targetFile.name}.part")
+        return try {
+            downloadFile(
+                url = url,
+                destFile = partFile,
+                fallbackTotalBytes = fallbackTotalBytes,
+                onProgress = onProgress,
+            )
+            if (!expectedSha.isNullOrBlank()) {
+                val actualSha = ApkVerifier.computeFileSha256(partFile)
+                if (!ReleaseParser.verifySha256(actualSha, expectedSha)) {
+                    partFile.delete()
+                    throw IOException(
+                        "AgentOS.apk SHA-256 校验失败（期望 ${expectedSha.take(8)}，实际 ${actualSha.take(8)}）",
+                    )
+                }
+            }
+            if (targetFile.exists()) targetFile.delete()
+            if (!partFile.renameTo(targetFile)) {
+                partFile.copyTo(targetFile, overwrite = true)
+                partFile.delete()
+            }
+            targetFile
         } catch (t: Throwable) {
             partFile.delete()
             throw t

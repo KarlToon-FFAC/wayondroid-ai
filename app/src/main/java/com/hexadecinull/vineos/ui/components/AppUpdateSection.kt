@@ -395,10 +395,45 @@ private fun GuestSyncBlock(
             }
 
             is GuestAgentOsSyncStatus.Downloading -> {
+                val label = if (syncStatus.isDelta) {
+                    "增量更新（下载 ${formatBytes(syncStatus.downloadedBytes)} / ${formatBytes(syncStatus.totalBytes)}，节省 ${formatBytes(syncStatus.savedBytes)}）"
+                } else {
+                    "正在下载 AgentOS.apk：${formatBytes(syncStatus.downloadedBytes)} / ${formatBytes(syncStatus.totalBytes)}"
+                }
                 Text(
-                    text = "正在下载 AgentOS.apk：${formatBytes(syncStatus.downloadedBytes)} / ${formatBytes(syncStatus.totalBytes)}",
+                    text = label,
                     style = MaterialTheme.typography.bodySmall,
                 )
+                if (!syncStatus.note.isNullOrBlank()) {
+                    Text(
+                        text = syncStatus.note,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (syncStatus.totalBytes > 0L) {
+                    LinearProgressIndicator(
+                        progress = { (syncStatus.downloadedBytes.toFloat() / syncStatus.totalBytes.toFloat()).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            }
+
+            is GuestAgentOsSyncStatus.Patching -> {
+                Text(
+                    text = "正在本地还原并校验 AgentOS.apk（${formatBytes(syncStatus.processedBytes)} / ${formatBytes(syncStatus.totalBytes)}）...",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (syncStatus.totalBytes > 0L) {
+                    LinearProgressIndicator(
+                        progress = { (syncStatus.processedBytes.toFloat() / syncStatus.totalBytes.toFloat()).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
             }
 
             GuestAgentOsSyncStatus.Installing -> {
@@ -438,7 +473,7 @@ private fun GuestSyncBlock(
                 )
                 OutlinedButton(
                     onClick = { onSync(candidate, false) },
-                    enabled = hasRunningInstance,
+                    enabled = hasRunningInstance || hasStoppedRootlessInstance,
                 ) {
                     Text("重试同步 AgentOS")
                 }
