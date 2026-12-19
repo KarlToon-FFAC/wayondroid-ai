@@ -890,22 +890,41 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
             changed();
             return;
         }
-        tts = new TextToSpeech(this, result -> main.post(() -> {
+        initSpeakerEngine(generation, null, new LinkedHashSet<>());
+        changed();
+    }
+
+    private void initSpeakerEngine(int generation, String enginePackage, Set<String> tried) {
+        if (enginePackage != null) tried.add(enginePackage);
+        TextToSpeech.OnInitListener listener = result -> main.post(() -> {
             if (!active || !speaker || tts == null || ttsGeneration != generation) return;
-            if (result != TextToSpeech.SUCCESS || !SpeechGuide.selectOfflineVoice(tts)) {
-                setSpeaker(false);
-                Toast.makeText(this, "内嵌系统未安装离线普通话朗读语音", Toast.LENGTH_LONG).show();
+            String activeDefault = SpeechGuide.safeDefaultEngine(tts);
+            if (enginePackage == null && activeDefault != null && !activeDefault.isEmpty()) {
+                tried.add(activeDefault);
+            }
+            if (result == TextToSpeech.SUCCESS && SpeechGuide.selectOfflineVoice(tts)) {
+                ttsReady = true;
+                tts.setAudioAttributes(REPLY_AUDIO);
+                tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                    @Override public void onStart(String id) { }
+                    @Override public void onDone(String id) { main.post(() -> { if (id.equals(lastUtterance)) endSpeech(); }); }
+                    @Override public void onError(String id) { main.post(() -> { if (id.equals(lastUtterance)) endSpeech(); }); }
+                });
                 return;
             }
-            ttsReady = true;
-            tts.setAudioAttributes(REPLY_AUDIO);
-            tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
-                @Override public void onStart(String id) { }
-                @Override public void onDone(String id) { main.post(() -> { if (id.equals(lastUtterance)) endSpeech(); }); }
-                @Override public void onError(String id) { main.post(() -> { if (id.equals(lastUtterance)) endSpeech(); }); }
-            });
-        }));
-        changed();
+            String nextEngine = SpeechGuide.nextFallbackEngine(this, tts, tried);
+            tts.shutdown();
+            tts = null;
+            if (nextEngine != null) {
+                initSpeakerEngine(generation, nextEngine, tried);
+                return;
+            }
+            setSpeaker(false);
+            Toast.makeText(this, "内嵌系统未找到可用的中文朗读语音", Toast.LENGTH_LONG).show();
+        });
+        tts = enginePackage == null
+                ? new TextToSpeech(this, listener)
+                : new TextToSpeech(this, listener, enginePackage);
     }
 
     private void speak(String text) {
