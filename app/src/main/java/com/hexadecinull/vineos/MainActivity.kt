@@ -58,7 +58,11 @@ import com.hexadecinull.vineos.ui.screens.ROMsScreen
 import com.hexadecinull.vineos.ui.screens.SettingsScreen
 import com.hexadecinull.vineos.ui.screens.VMDisplayScreen
 import com.hexadecinull.vineos.ui.theme.WayondroidTheme
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.hexadecinull.vineos.ui.viewmodel.AboutViewModel
+import com.hexadecinull.vineos.ui.viewmodel.AppUpdateViewModel
 import com.hexadecinull.vineos.ui.viewmodel.HomeViewModel
 import com.hexadecinull.vineos.ui.viewmodel.ROMsViewModel
 import com.hexadecinull.vineos.ui.viewmodel.SettingsViewModel
@@ -208,9 +212,15 @@ fun WayondroidApp(settings: AppSettings, onSettingsChange: (AppSettings) -> Unit
             }
 
             composable(Screen.Settings.route) {
+                val context = LocalContext.current
                 val shizukuVm: ShizukuViewModel = hiltViewModel()
                 val shizukuStatus by shizukuVm.status.collectAsStateWithLifecycle()
                 val probeState by shizukuVm.probeState.collectAsStateWithLifecycle()
+                val updateVm: AppUpdateViewModel = hiltViewModel()
+                val updateUiState by updateVm.uiState.collectAsStateWithLifecycle()
+                LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+                    updateVm.refreshEnvironment()
+                }
                 SettingsScreen(
                     settings = settings,
                     onSettingsChange = onSettingsChange,
@@ -220,6 +230,12 @@ fun WayondroidApp(settings: AppSettings, onSettingsChange: (AppSettings) -> Unit
                     onRequestShizukuPermission = shizukuVm::requestPermission,
                     probeState = probeState,
                     onRunProbe = shizukuVm::runProbe,
+                    updateUiState = updateUiState,
+                    onCheckUpdate = updateVm::checkForUpdate,
+                    onDownloadHostUpdate = updateVm::startHostDownload,
+                    onCancelHostDownload = updateVm::cancelHostDownload,
+                    onInstallOrRequestPermission = { updateVm.launchInstallOrPermission(context) },
+                    onSyncGuestAgentOs = updateVm::syncGuestAgentOs,
                     modifier = Modifier.fillMaxSize(),
                 )
             }

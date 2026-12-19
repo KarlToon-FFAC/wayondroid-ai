@@ -26,6 +26,8 @@ import com.hexadecinull.vineos.helper.SnapshotInfo
 import com.hexadecinull.vineos.helper.TouchPoint
 import com.hexadecinull.vineos.native.VineRuntime
 import com.hexadecinull.vineos.service.VineService
+import com.hexadecinull.vineos.update.AgentOsSyncPlanner
+import com.hexadecinull.vineos.update.GuestAgentOsInfo
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.io.IOException
@@ -224,6 +226,118 @@ class VineVMManager @Inject constructor(
 
     fun sendText(instanceId: String, text: String) {
         helperFor(instanceId).send("agent_send", instanceId, GuestProtocol.textLine(text))
+    }
+
+    fun runningInstanceIds(): List<String> =
+        statusFlows.entries.filter { it.value.value == VMStatus.RUNNING }.map { it.key }
+
+    suspend fun inspectGuestAgentOs(instanceId: String): GuestAgentOsInfo {
+        if (!isActive(instanceId)) return GuestAgentOsInfo(installed = false)
+        val engine = helperFor(instanceId)
+        val dumpsys = engine.request(
+            "exec",
+            instanceId,
+            "10000",
+            "/system/bin/dumpsys",
+            "package",
+            AgentOsSyncPlanner.AGENT_OS_PACKAGE,
+        )
+        val pathReply = engine.request(
+            "exec",
+            instanceId,
+            "5000",
+            "/system/bin/pm",
+            "path",
+            AgentOsSyncPlanner.AGENT_OS_PACKAGE,
+        )
+        val apkPath = pathReply.payload
+            .lineSequence()
+            .map { it.trim() }
+            .firstOrNull { it.startsWith("package:") }
+            ?.removePrefix("package:")
+            ?.trim()
+        var apkSizeBytes: Long? = null
+        var hasVoskFiles: Boolean? = null
+        if (!apkPath.isNullOrBlank()) {
+            val probeCmd = "apk='$apkPath'; size=\$(wc -c < \"\$apk\" 2>/dev/null || echo 0); " +
+                "dir=\$(dirname \"\$apk\"); " +
+                "vosk=0; if [ -f \"\$dir/lib/arm64/libvosk.so\" ] || [ -f \"\$dir/lib/arm64-v8a/libvosk.so\" ]; then vosk=1; fi; " +
+                "echo \"size=\$size vosk=\$vosk\""
+            val probeReply = engine.request(
+                "exec",
+                instanceId,
+                "8000",
+                "/system/bin/sh",
+                "-c",
+                probeCmd,
+            )
+            if (probeReply.ok) {
+                val out = probeReply.payload
+                apkSizeBytes = Regex("""size=(\d+)""").find(out)?.groupValues?.getOrNull(1)?.toLongOrNull()
+                val voskFlag = Regex("vosk=([01])").find(out)?.groupValues?.getOrNull(1)
+                if (voskFlag == "1") {
+                    hasVoskFiles = true
+                }
+            }
+        }
+        return AgentOsSyncPlanner.parseDumpsysPackage(
+            dumpsysOutput = if (dumpsys.ok) dumpsys.payload else "",
+            apkPath = apkPath,
+            apkSizeBytes = apkSizeBytes,
+            hasVoskFiles = hasVoskFiles,
+        )
+    }
+
+    suspend fun installGuestAgentOsApk(instanceId: String, apkFile: File): Result<String> {
+        if (!isActive(instanceId)) {
+            return Result.failure(IOException("目标容器实例未在运行"))
+        }
+        if (!isRootless(instanceId)) {
+            return Result.failure(IOException("仅支持向 rootless 容器直接同步 AgentOS.apk"))
+        }
+        val engine = helperFor(instanceId)
+        val guestAgentDir = File(provisioner.instanceDir(instanceId), "rootless/data/local/tmp/agentos")
+        guestAgentDir.mkdirs()
+        val stagedApk = File(guestAgentDir, "console.apk")
+        return runCatching {
+            apkFile.copyTo(stagedApk, overwrite = true)
+            stagedApk.setReadable(true, false)
+            val installCmd = "apk=/data/local/tmp/agentos/console.apk; " +
+                "res=\$(cat \"\$apk\" | pm install -r -S \$(wc -c < \"\$apk\") 2>&1); " +
+                "code=\$?; rm -f \"\$apk\"; echo \"\$res\"; exit \$code"
+            val reply = engine.request(
+                "exec",
+                instanceId,
+                "60000",
+                "/system/bin/sh",
+                "-c",
+                installCmd,
+            )
+            val output = reply.payload.trim()
+            if (!reply.ok || !output.contains("Success", ignoreCase = true)) {
+                if (output.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE", ignoreCase = true) ||
+                    output.contains("signatures do not match", ignoreCase = true)
+                ) {
+                    throw IOException(
+                        "容器内已有 AgentOS 的签名与新固定签名不一致（INSTALL_FAILED_UPDATE_INCOMPATIBLE）。" +
+                            "请先在容器内卸载旧版 AgentOS 后再点击同步安装。",
+                    )
+                }
+                throw IOException("容器内安装 AgentOS.apk 失败：$output")
+            }
+            engine.request(
+                "exec",
+                instanceId,
+                "10000",
+                "/system/bin/am",
+                "start",
+                "-n",
+                "${AgentOsSyncPlanner.AGENT_OS_PACKAGE}/.ConsoleActivity",
+            )
+            "容器内 AgentOS 已更新并重启"
+        }.also {
+            stagedApk.delete()
+        }
     }
 
     fun createVolumeSync(instanceId: String, syncScope: CoroutineScope): GuestVolumeSync =

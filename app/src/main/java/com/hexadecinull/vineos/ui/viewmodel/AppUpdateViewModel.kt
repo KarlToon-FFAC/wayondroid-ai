@@ -1,0 +1,271 @@
+package com.hexadecinull.vineos.ui.viewmodel
+
+import android.content.Context
+import android.content.Intent
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.hexadecinull.vineos.BuildConfig
+import com.hexadecinull.vineos.domain.VineVMManager
+import com.hexadecinull.vineos.update.AgentOsSyncDecision
+import com.hexadecinull.vineos.update.AgentOsSyncPlanner
+import com.hexadecinull.vineos.update.ApkVerifier
+import com.hexadecinull.vineos.update.AppUpdateManager
+import com.hexadecinull.vineos.update.AppUpdateUiState
+import com.hexadecinull.vineos.update.DownloadOutcome
+import com.hexadecinull.vineos.update.GuestAgentOsSyncStatus
+import com.hexadecinull.vineos.update.HostUpdateStatus
+import com.hexadecinull.vineos.update.ReleaseCandidate
+import com.hexadecinull.vineos.update.UpdateAvailability
+import dagger.hilt.android.lifecycle.HiltViewModel
+import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+@HiltViewModel
+class AppUpdateViewModel @Inject constructor(
+    private val updateManager: AppUpdateManager,
+    private val vmManager: VineVMManager,
+) : ViewModel() {
+    private val _uiState = MutableStateFlow(
+        AppUpdateUiState(
+            currentVersionName = BuildConfig.VERSION_NAME,
+            currentVersionCode = BuildConfig.VERSION_CODE,
+            currentCommitSha = BuildConfig.GIT_COMMIT_SHA,
+            installedCertShortFingerprint = updateManager.getInstalledCertShortFingerprint(),
+            hasRunningInstance = vmManager.runningInstanceIds().isNotEmpty(),
+        ),
+    )
+    val uiState: StateFlow<AppUpdateUiState> = _uiState.asStateFlow()
+
+    private var downloadJob: Job? = null
+    private var guestSyncJob: Job? = null
+
+    fun refreshEnvironment() {
+        val hasRunning = vmManager.runningInstanceIds().isNotEmpty()
+        _uiState.update { state ->
+            val updatedHost = when (val host = state.hostStatus) {
+                is HostUpdateStatus.ReadyToInstall -> host.copy(
+                    needsInstallPermission = !updateManager.canRequestPackageInstalls(),
+                )
+                else -> host
+            }
+            state.copy(
+                hasRunningInstance = hasRunning,
+                hostStatus = updatedHost,
+            )
+        }
+    }
+
+    fun checkForUpdate() {
+        downloadJob?.cancel()
+        _uiState.update {
+            it.copy(
+                hostStatus = HostUpdateStatus.Checking,
+                hasRunningInstance = vmManager.runningInstanceIds().isNotEmpty(),
+            )
+        }
+        viewModelScope.launch {
+            val result = updateManager.checkForUpdate()
+            result.fold(
+                onSuccess = { outcome ->
+                    val status = when (outcome.availability) {
+                        UpdateAvailability.UPDATE_AVAILABLE -> HostUpdateStatus.Available(outcome.candidate)
+                        UpdateAvailability.UP_TO_DATE,
+                        UpdateAvailability.UNKNOWN_VERSION,
+                        -> HostUpdateStatus.UpToDate(outcome.candidate)
+                    }
+                    _uiState.update { it.copy(hostStatus = status) }
+                },
+                onFailure = { error ->
+                    _uiState.update {
+                        it.copy(
+                            hostStatus = HostUpdateStatus.Error(
+                                error.message ?: "检查更新失败，请检查网络连接",
+                            ),
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    fun startHostDownload(candidate: ReleaseCandidate) {
+        downloadJob?.cancel()
+        _uiState.update {
+            it.copy(
+                hostStatus = HostUpdateStatus.Downloading(
+                    latest = candidate,
+                    downloadedBytes = 0L,
+                    totalBytes = candidate.hostApkSize,
+                ),
+            )
+        }
+        downloadJob = viewModelScope.launch {
+            try {
+                val outcome = updateManager.downloadAndVerifyHostApk(candidate) { downloaded, total ->
+                    _uiState.update { state ->
+                        if (state.hostStatus is HostUpdateStatus.Downloading) {
+                            state.copy(
+                                hostStatus = HostUpdateStatus.Downloading(
+                                    latest = candidate,
+                                    downloadedBytes = downloaded,
+                                    totalBytes = total,
+                                ),
+                            )
+                        } else {
+                            state
+                        }
+                    }
+                }
+                when (outcome) {
+                    is DownloadOutcome.Ready -> {
+                        _uiState.update {
+                            it.copy(
+                                hostStatus = HostUpdateStatus.ReadyToInstall(
+                                    latest = candidate,
+                                    apkFile = outcome.apkFile,
+                                    needsInstallPermission = !updateManager.canRequestPackageInstalls(),
+                                ),
+                            )
+                        }
+                    }
+                    is DownloadOutcome.SignatureConflict -> {
+                        _uiState.update {
+                            it.copy(
+                                hostStatus = HostUpdateStatus.SignatureConflict(
+                                    latest = candidate,
+                                    installedCertSha256 = outcome.installedCertSha256,
+                                    apkCertSha256 = outcome.apkCertSha256,
+                                ),
+                            )
+                        }
+                    }
+                }
+            } catch (_: CancellationException) {
+                _uiState.update { it.copy(hostStatus = HostUpdateStatus.Available(candidate)) }
+            } catch (t: Throwable) {
+                _uiState.update {
+                    it.copy(hostStatus = HostUpdateStatus.Error(t.message ?: "下载或校验安装包失败"))
+                }
+            }
+        }
+    }
+
+    fun cancelHostDownload() {
+        downloadJob?.cancel()
+    }
+
+    fun buildInstallOrPermissionIntent(): Intent? {
+        val status = _uiState.value.hostStatus as? HostUpdateStatus.ReadyToInstall ?: return null
+        return if (updateManager.canRequestPackageInstalls()) {
+            updateManager.createInstallIntent(status.apkFile)
+        } else {
+            updateManager.createUnknownSourcesIntent()
+        }
+    }
+
+    fun launchInstallOrPermission(context: Context) {
+        val intent = buildInstallOrPermissionIntent() ?: return
+        runCatching { context.startActivity(intent) }.onFailure { error ->
+            _uiState.update {
+                it.copy(hostStatus = HostUpdateStatus.Error("无法拉起系统安装器：${error.message}"))
+            }
+        }
+    }
+
+    fun syncGuestAgentOs(candidate: ReleaseCandidate, allowSlimDowngrade: Boolean = false) {
+        guestSyncJob?.cancel()
+        val instanceId = vmManager.runningInstanceIds().firstOrNull()
+        if (instanceId == null) {
+            _uiState.update {
+                it.copy(guestSyncStatus = GuestAgentOsSyncStatus.Error("请先启动一个容器实例，再同步容器内 AgentOS"))
+            }
+            return
+        }
+        if (candidate.agentOsApkUrl.isNullOrBlank()) {
+            _uiState.update {
+                it.copy(guestSyncStatus = GuestAgentOsSyncStatus.Error("该 Release 未附带 AgentOS.apk"))
+            }
+            return
+        }
+
+        guestSyncJob = viewModelScope.launch {
+            _uiState.update { it.copy(guestSyncStatus = GuestAgentOsSyncStatus.Checking) }
+            try {
+                val guestInfo = vmManager.inspectGuestAgentOs(instanceId)
+                val apkFile = updateManager.downloadAndVerifyAgentOsApk(candidate) { downloaded, total ->
+                    _uiState.update {
+                        it.copy(
+                            guestSyncStatus = GuestAgentOsSyncStatus.Downloading(
+                                downloadedBytes = downloaded,
+                                totalBytes = total,
+                            ),
+                        )
+                    }
+                }
+                val inspected = ApkVerifier.inspectAgentOsApk(apkFile).copy(
+                    versionCode = candidate.agentOsVersionCode,
+                    versionName = candidate.agentOsVersionName,
+                )
+                when (val decision = AgentOsSyncPlanner.decide(guestInfo, inspected, allowSlimDowngrade)) {
+                    is AgentOsSyncDecision.BlockedWouldLoseVosk -> {
+                        _uiState.update {
+                            it.copy(
+                                guestSyncStatus = GuestAgentOsSyncStatus.BlockedVoskLoss(
+                                    candidate = candidate,
+                                    guestInfo = guestInfo,
+                                ),
+                            )
+                        }
+                        return@launch
+                    }
+                    is AgentOsSyncDecision.AlreadyUpToDate -> {
+                        _uiState.update {
+                            it.copy(
+                                guestSyncStatus = GuestAgentOsSyncStatus.Success(
+                                    "容器内 AgentOS 已是最新（versionCode ${decision.installedVersionCode}）",
+                                ),
+                            )
+                        }
+                        return@launch
+                    }
+                    is AgentOsSyncDecision.ProceedInstall -> {
+                        _uiState.update { it.copy(guestSyncStatus = GuestAgentOsSyncStatus.Installing) }
+                        val installRes = vmManager.installGuestAgentOsApk(instanceId, apkFile)
+                        installRes.fold(
+                            onSuccess = { msg ->
+                                _uiState.update {
+                                    it.copy(guestSyncStatus = GuestAgentOsSyncStatus.Success(msg))
+                                }
+                            },
+                            onFailure = { err ->
+                                _uiState.update {
+                                    it.copy(
+                                        guestSyncStatus = GuestAgentOsSyncStatus.Error(
+                                            err.message ?: "容器内 AgentOS 安装失败",
+                                        ),
+                                    )
+                                }
+                            },
+                        )
+                    }
+                }
+            } catch (_: CancellationException) {
+                _uiState.update { it.copy(guestSyncStatus = GuestAgentOsSyncStatus.Idle) }
+            } catch (t: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        guestSyncStatus = GuestAgentOsSyncStatus.Error(
+                            t.message ?: "同步容器内 AgentOS 失败",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+}

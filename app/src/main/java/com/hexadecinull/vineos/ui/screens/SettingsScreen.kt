@@ -31,7 +31,10 @@ import com.hexadecinull.vineos.data.models.GuestResolution
 import com.hexadecinull.vineos.data.models.NavButtonsMode
 import com.hexadecinull.vineos.data.models.ScreenFit
 import com.hexadecinull.vineos.shizuku.ShizukuStatus
+import com.hexadecinull.vineos.ui.components.AppUpdateSection
 import com.hexadecinull.vineos.ui.components.StorageSizePicker
+import com.hexadecinull.vineos.update.AppUpdateUiState
+import com.hexadecinull.vineos.update.ReleaseCandidate
 import com.hexadecinull.vineos.ui.components.rememberMaxStorageMb
 import com.hexadecinull.vineos.ui.viewmodel.ProbeState
 
@@ -62,6 +65,12 @@ fun SettingsScreen(
     onRequestShizukuPermission: () -> Unit,
     probeState: ProbeState,
     onRunProbe: () -> Unit,
+    updateUiState: AppUpdateUiState,
+    onCheckUpdate: () -> Unit,
+    onDownloadHostUpdate: (ReleaseCandidate) -> Unit,
+    onCancelHostDownload: () -> Unit,
+    onInstallOrRequestPermission: () -> Unit,
+    onSyncGuestAgentOs: (ReleaseCandidate, Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val maxStorageMb = rememberMaxStorageMb()
@@ -83,6 +92,17 @@ fun SettingsScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(bottom = 24.dp)
         ) {
+            SettingsSection(title = "应用更新") {
+                AppUpdateSection(
+                    state = updateUiState,
+                    onCheckUpdate = onCheckUpdate,
+                    onDownloadHost = onDownloadHostUpdate,
+                    onCancelDownload = onCancelHostDownload,
+                    onInstallOrRequestPermission = onInstallOrRequestPermission,
+                    onSyncGuestAgentOs = onSyncGuestAgentOs,
+                )
+            }
+
             SettingsSection(title = "Appearance") {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     SwitchSettingsItem(
