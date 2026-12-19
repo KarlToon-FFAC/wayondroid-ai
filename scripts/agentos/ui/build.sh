@@ -7,9 +7,12 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
 VERSION_CODE=""
 VERSION_NAME=""
-KEYSTORE="$REPO_ROOT/app/signing/wayondroid-testkey.jks"
-KS_ALIAS="wayondroid-testkey"
-KS_PASS="wayondroid-testkey"
+# Signing key: CLI flags > AGENTOS_* environment variables > fixed testkey default
+# (local developers keep working out of the box with app/signing/wayondroid-testkey.jks).
+KEYSTORE="${AGENTOS_KEYSTORE:-$REPO_ROOT/app/signing/wayondroid-testkey.jks}"
+KS_ALIAS="${AGENTOS_KEY_ALIAS:-wayondroid-testkey}"
+KS_PASS="${AGENTOS_STORE_PASS:-wayondroid-testkey}"
+KEY_PASS="${AGENTOS_KEY_PASS:-$KS_PASS}"
 OUTPUT_APK=""
 WITH_VOSK="false"
 VOSK_WORKDIR=""
@@ -20,8 +23,9 @@ while [[ $# -gt 0 ]]; do
     --version-code) VERSION_CODE="$2"; shift 2 ;;
     --version-name) VERSION_NAME="$2"; shift 2 ;;
     --keystore) KEYSTORE="$2"; shift 2 ;;
-    --ks-alias) KS_ALIAS="$2"; shift 2 ;;
-    --ks-pass) KS_PASS="$2"; shift 2 ;;
+    --ks-alias|--key-alias) KS_ALIAS="$2"; shift 2 ;;
+    --ks-pass|--store-pass) KS_PASS="$2"; KEY_PASS="${AGENTOS_KEY_PASS:-$2}"; shift 2 ;;
+    --key-pass) KEY_PASS="$2"; shift 2 ;;
     --output) OUTPUT_APK="$2"; shift 2 ;;
     --with-vosk) WITH_VOSK="true"; shift ;;
     --vosk-workdir) VOSK_WORKDIR="$2"; shift 2 ;;
@@ -96,7 +100,7 @@ if [[ ! -f "$KEYSTORE" ]]; then
   exit 1
 fi
 
-java -jar "$APKSIGNER_JAR" sign   --ks "$KEYSTORE"   --ks-key-alias "$KS_ALIAS"   --ks-pass "pass:$KS_PASS"   --key-pass "pass:$KS_PASS"   --out "$WORK/signed.apk"   "$WORK/aligned.apk"
+java -jar "$APKSIGNER_JAR" sign   --ks "$KEYSTORE"   --ks-key-alias "$KS_ALIAS"   --ks-pass "pass:$KS_PASS"   --key-pass "pass:$KEY_PASS"   --out "$WORK/signed.apk"   "$WORK/aligned.apk"
 
 java -jar "$APKSIGNER_JAR" verify --print-certs "$WORK/signed.apk" >/dev/null
 mv -f "$WORK/signed.apk" "$OUTPUT_APK"

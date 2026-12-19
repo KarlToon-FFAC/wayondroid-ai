@@ -113,5 +113,47 @@ class AgentOsDeltaTest(unittest.TestCase):
             delta.verify_patch(src, patch, tgt)
 
 
+    def test_signing_key_switch_between_baseline_and_target(self) -> None:
+        """A baseline signed with one key and a target signed with another key still
+        restore byte-exactly (AGD1 is content based and never inspects certificates),
+        while a baseline that does not match fromSha256 is rejected so the app falls
+        back to the full download."""
+        rng = random.Random(7)
+        voice_model = rng.randbytes(1024 * 1024)
+        code = b"dex-shared-" + rng.randbytes(30 * 1024)
+        old_sig_block = b"APK Sig Block v2/v3 signer=OLD-KEY-DE4E" + rng.randbytes(4096)
+        new_sig_block = b"APK Sig Block v2/v3 signer=NEW-KEY-58DA" + rng.randbytes(4096)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            old_apk = tmp_dir / "old-signed-legacy.apk"
+            new_apk = tmp_dir / "new-signed-other.apk"
+            patch_file = tmp_dir / "switch.agdelta"
+            rebuilt = tmp_dir / "rebuilt.apk"
+
+            with zipfile.ZipFile(old_apk, "w", compression=zipfile.ZIP_STORED) as z:
+                z.writestr("classes.dex", code)
+                z.writestr("assets/voice-model.zip", voice_model)
+                z.writestr("META-INF/SIGBLOCK", old_sig_block)
+            with zipfile.ZipFile(new_apk, "w", compression=zipfile.ZIP_STORED) as z:
+                z.writestr("classes.dex", code)
+                z.writestr("assets/voice-model.zip", voice_model)
+                z.writestr("META-INF/SIGBLOCK", new_sig_block)
+
+            info = delta.create_patch(old_apk, new_apk, patch_file)
+            self.assertLess(info["patch_size"], 64 * 1024)
+            applied = delta.apply_patch(old_apk, patch_file, rebuilt)
+            self.assertEqual(rebuilt.read_bytes(), new_apk.read_bytes())
+            self.assertEqual(applied["to_sha256"], delta.sha256_file(new_apk).hex())
+
+            # Mismatched baseline (e.g. a different locally cached AgentOS.apk) must fail cleanly.
+            wrong = tmp_dir / "wrong.apk"
+            wrong.write_bytes(old_apk.read_bytes()[:-1] + b"!")
+            out2 = tmp_dir / "out2.apk"
+            with self.assertRaises(ValueError):
+                delta.apply_patch(wrong, patch_file, out2)
+            self.assertFalse(out2.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

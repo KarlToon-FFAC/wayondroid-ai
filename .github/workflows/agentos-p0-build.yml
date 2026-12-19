@@ -113,9 +113,34 @@ jobs:
             -PwayondroidCommitSha="$SHORT_SHA" \
             -PwayondroidReleaseTag="$RELEASE_TAG"
 
-      - name: Build Guest AgentOS.apk (fixed testkey + offline Vosk)
+      - name: Decode legacy AgentOS signing keystore
+        env:
+          AGENTOS_KEYSTORE_B64: ${{ secrets.AGENTOS_KEYSTORE_B64 }}
+          AGENTOS_KEYSTORE_PASSWORD: ${{ secrets.AGENTOS_KEYSTORE_PASSWORD }}
+          AGENTOS_KEY_ALIAS: ${{ secrets.AGENTOS_KEY_ALIAS }}
         shell: bash
         run: |
+          set -euo pipefail
+          # AgentOS.apk must keep the legacy ai.agentos.console signing certificate so it can
+          # be installed in place over the existing Guest AgentOS without uninstalling.
+          if [[ -z "${AGENTOS_KEYSTORE_B64:-}" || -z "${AGENTOS_KEYSTORE_PASSWORD:-}" || -z "${AGENTOS_KEY_ALIAS:-}" ]]; then
+            echo "Missing AGENTOS_KEYSTORE_B64 / AGENTOS_KEYSTORE_PASSWORD / AGENTOS_KEY_ALIAS secret; refusing to sign AgentOS.apk with the host testkey" >&2
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$AGENTOS_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/agentos-release.p12"
+          chmod 600 "$RUNNER_TEMP/agentos-release.p12"
+          test -s "$RUNNER_TEMP/agentos-release.p12"
+
+      - name: Build Guest AgentOS.apk (legacy AgentOS signing + offline Vosk)
+        env:
+          AGENTOS_KEYSTORE_PASSWORD: ${{ secrets.AGENTOS_KEYSTORE_PASSWORD }}
+          AGENTOS_KEY_ALIAS: ${{ secrets.AGENTOS_KEY_ALIAS }}
+        shell: bash
+        run: |
+          export AGENTOS_KEYSTORE="$RUNNER_TEMP/agentos-release.p12"
+          export AGENTOS_STORE_PASS="$AGENTOS_KEYSTORE_PASSWORD"
+          export AGENTOS_KEY_ALIAS
           set -euo pipefail
           mkdir -p dist
           if bash scripts/agentos/ui/build.sh \
@@ -135,6 +160,11 @@ jobs:
               --output dist/AgentOS.apk
             echo "AGENTOS_VOSK_BUNDLED=false" >> "$GITHUB_ENV"
           fi
+
+      - name: Clean up decoded AgentOS keystore
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/agentos-release.p12"
 
       - name: Check APKs and collect assets
         shell: bash
@@ -183,10 +213,13 @@ jobs:
             echo "Debug Host APK signing SHA-256 mismatch: got $SIGNING_SHA256 expected $EXPECTED_DEBUG_SHA256" >&2
             exit 1
           fi
-          if [[ "$AGENTOS_SIGNING_SHA256" != "$EXPECTED_DEBUG_SHA256" ]]; then
-            echo "AgentOS APK signing SHA-256 mismatch: got $AGENTOS_SIGNING_SHA256 expected $EXPECTED_DEBUG_SHA256" >&2
+          # AgentOS.apk is signed with the legacy AgentOS key (independent from host certificates).
+          EXPECTED_AGENTOS_SHA256="58da2431bb4304d9e5bfcc7945d91d4d95c89a10a19575bfe8ba95c6817ae357"
+          if [[ "$AGENTOS_SIGNING_SHA256" != "$EXPECTED_AGENTOS_SHA256" ]]; then
+            echo "AgentOS APK signing SHA-256 mismatch: got $AGENTOS_SIGNING_SHA256 expected $EXPECTED_AGENTOS_SHA256" >&2
             exit 1
           fi
+          grep -Eq 'Verified using v2 scheme .*: true' dist/apksigner-agentos.txt || { echo "AgentOS.apk is not signed with APK Signature Scheme v2"; exit 1; }
 
           cp "$voice_apk" dist/wayondroid-ai-p0-voice.apk
           cp "$debug_apk" dist/wayondroid-ai-p0-debug.apk
@@ -206,6 +239,7 @@ jobs:
             echo "agentos_version_code=$VERSION_CODE"
             echo "agentos_version_name=$VERSION_NAME"
             echo "agentos_vosk_bundled=${AGENTOS_VOSK_BUNDLED:-false}"
+            echo "agentos_signing_cert_sha256=$AGENTOS_SIGNING_SHA256"
             echo "variant=voice+debug"
             echo "gpu_backend=not prebuilt; software-rendering baseline"
             echo "guest_rom=not included; import an arm64-only Android 13 .vrom separately"
@@ -287,6 +321,7 @@ jobs:
           voice_signing_cert_sha256="$(read_info voice_signing_cert_sha256)"
           agentos_version_code="$(read_info agentos_version_code)"
           agentos_vosk_bundled="$(read_info agentos_vosk_bundled)"
+          agentos_signing_cert_sha256="$(read_info agentos_signing_cert_sha256)"
           tag="${release_tag:-p0-${GITHUB_SHA:0:12}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}}"
           {
             printf 'Installable APKs for unrooted Android host P0A (includes Voice-signed in-place upgrade APK and fixed-testkey debug APK).\n\n'
@@ -294,7 +329,7 @@ jobs:
             printf -- '- **Debug Host APK**: `wayondroid-ai-p0-debug.apk` (`com.hexadecinull.vineos.debug`, version `%s`, cert SHA-256 `%s`)\n' "$version_name" "$signing_cert_sha256"
             printf -- '- **VersionCode**: `%s`\n' "$version_code"
             printf -- '- **Commit**: `%s`\n' "$short_commit"
-            printf -- '- **Guest AgentOS APK**: `AgentOS.apk` (`ai.agentos.console`, versionCode `%s`, offline Vosk bundled: `%s`)\n' "$agentos_version_code" "$agentos_vosk_bundled"
+            printf -- '- **Guest AgentOS APK**: `AgentOS.apk` (`ai.agentos.console`, versionCode `%s`, offline Vosk bundled: `%s`, cert SHA-256 `%s`)\n' "$agentos_version_code" "$agentos_vosk_bundled" "$agentos_signing_cert_sha256"
             if [[ -s dist/AGENTOS_DELTA_SUMMARY.md ]]; then
               cat dist/AGENTOS_DELTA_SUMMARY.md
             fi
