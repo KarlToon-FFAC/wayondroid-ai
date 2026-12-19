@@ -35,3 +35,7 @@ sh native/build.sh "$work/package/lib/arm64-v8a"
 `wake.active` 只在本地等待实际收音时刷新，通话使用独立的 `voice.active`。两者供宿主在后台维持麦克风通道。重启后的自动恢复需要内嵌 Android 13 的特权安装和已保存的用户开关。普通安装通过通知恢复，唤醒启动失败时保留用户设置供重试。详见[特权安装步骤](../README.md#内嵌系统特权安装)。
 
 本地验证可运行 [tests](tests/) 中的触摸状态机、云端按住说话和结束会话测试。系统特权、重启唤醒、实体麦克风与睡眠恢复需要在内嵌系统实测。GPU 后端随宿主构建，测试范围见[实例睡眠与 GPU 实验](../README.md#实例睡眠与-gpu-实验)。
+
+## 屏幕手绘标注
+
+圆圈、路径和箭头使用确定性的笔迹采样与收笔宽度。中文标注使用 [Ma Shan Zheng](https://github.com/google/fonts/tree/main/ofl/mashanzheng)，未修改的原始字体和 [SIL OFL 1.1 许可](res/raw/ma_shan_zheng_license.txt) 随 APK 打包。标注层不接收触摸，旋转屏幕时清除旧标注。

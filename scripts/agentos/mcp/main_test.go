@@ -54,7 +54,7 @@ func TestStdioTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	var frame bytes.Buffer
-	if err := png.Encode(&frame, image.NewRGBA(image.Rect(0, 0, 1, 1))); err != nil {
+	if err := png.Encode(&frame, image.NewRGBA(image.Rect(0, 0, 16, 16))); err != nil {
 		t.Fatal(err)
 	}
 	var inputCommands [][]string

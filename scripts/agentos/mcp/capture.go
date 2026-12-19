@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"image"
-	"image/png"
 )
 
 // Android 13 screencap writes a 16-byte little-endian header and tightly
@@ -25,10 +24,24 @@ func rawScreen(data []byte) *image.RGBA {
 	return &image.RGBA{Pix: data[16:], Stride: 4 * w, Rect: image.Rect(0, 0, w, h)}
 }
 
-func (g guest) capture(ctx context.Context) ([]byte, screenFrame, error) {
+func (g guest) capture(ctx context.Context, original bool) ([]byte, screenFrame, error) {
+	size, rotation := g.displayGeometry()
+	data, frame, err := g.capturePixels(ctx, fullPreview(size), original)
+	if err != nil {
+		return nil, screenFrame{}, err
+	}
+	current, angle := g.displayGeometry()
+	if (current != (image.Point{}) && current != frame.full) ||
+		(rotation >= 0 && angle >= 0 && angle != rotation) {
+		return nil, screenFrame{}, fmt.Errorf("display changed during capture; inspect the screen again")
+	}
+	frame.rotation = angle
+	return data, frame, nil
+}
+
+func (g guest) capturePixels(ctx context.Context, expected screenFrame, original bool) ([]byte, screenFrame, error) {
 	// An unscaled small display already has an efficient native PNG encoder.
-	expected := fullPreview(g.displaySize())
-	if expected.view != expected.full && expected.full.X*expected.full.Y <= (rawLimit-16)/4 {
+	if !original && expected.view != expected.full && expected.full.X*expected.full.Y <= (rawLimit-16)/4 {
 		data, err := g.run(ctx, rawLimit, "screencap")
 		if ctx.Err() != nil {
 			return nil, screenFrame{}, ctx.Err()
@@ -37,23 +50,19 @@ func (g guest) capture(ctx context.Context) ([]byte, screenFrame, error) {
 			frame := fullPreview(src.Rect.Size())
 			var img image.Image = src
 			if frame.view != frame.full {
-				img, err = scalePreview(ctx, src, src.Rect, frame.view)
+				img, err = readablePreview(ctx, src, src.Rect, frame.view)
 				if err != nil {
 					return nil, screenFrame{}, err
 				}
 			}
-			out := &previewWriter{ctx: ctx}
-			encoder := png.Encoder{CompressionLevel: png.BestSpeed}
-			if err = encoder.Encode(out, img); err != nil {
-				return nil, screenFrame{}, fmt.Errorf("encode screenshot: %w", err)
-			}
-			return out.Bytes(), frame, ctx.Err()
+			out, err := encodePreview(ctx, img)
+			return out, frame, err
 		}
 	}
 	data, err := g.run(ctx, maxPNG, "screencap", "-p")
 	if err != nil {
 		return nil, screenFrame{}, err
 	}
-	data, source, view, full, err := previewPNG(ctx, data, image.Rectangle{}, false)
-	return data, screenFrame{source, view, full}, err
+	data, source, view, full, err := previewPNG(ctx, data, image.Rectangle{}, original)
+	return data, screenFrame{source, view, full, -1}, err
 }

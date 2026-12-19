@@ -74,7 +74,7 @@ func (g guest) callWithText(ctx context.Context, name string, args map[string]in
 	defer cancel()
 	switch name {
 	case "screenshot":
-		data, frame, err := g.capture(ctx)
+		data, frame, err := g.capture(ctx, args["original"] == 1)
 		if err != nil {
 			return content{}, err
 		}

@@ -5,7 +5,6 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
-import android.graphics.RectF;
 import android.os.Build;
 import android.os.SystemClock;
 import android.text.Layout;
@@ -42,7 +41,7 @@ final class ScreenAnnotations {
     private static final int MAX_TEXT_POINTS = 120;
     private static final int MAX_SCREEN_COORDINATE = 65535;
     private static final int MAX_RADIUS = 8192;
-    private static final int DEFAULT_COLOR = 0xff57a5ff;
+    private static final int DEFAULT_COLOR = 0xff2169e5;
     private static final Pattern ID = Pattern.compile("[A-Za-z0-9_-]{1,80}");
     private static final Pattern COLOR = Pattern.compile("#[0-9a-fA-F]{6}");
     private final File request;
@@ -254,11 +253,11 @@ final class ScreenAnnotations {
     private static final class AnnotationView extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final TextPaint letters = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
-        private final Path path = new Path();
-        private final RectF label = new RectF();
         private final int[] origin = new int[2];
         private final float density;
+        private final List<Path> ink = new ArrayList<>();
         private List<Mark> marks = Collections.emptyList();
+        private boolean fontLoaded;
 
         AnnotationView(AccessibilityService service) {
             super(service);
@@ -268,13 +267,62 @@ final class ScreenAnnotations {
             setClickable(false);
             paint.setStrokeCap(Paint.Cap.ROUND);
             paint.setStrokeJoin(Paint.Join.ROUND);
-            letters.setColor(0xfff7f9ff);
-            letters.setTextSize(dp(14));
+            letters.setStrokeJoin(Paint.Join.ROUND);
+            letters.setTextSize(dp(20));
+        }
+
+        private void loadHandwriting() {
+            if (fontLoaded) return;
+            fontLoaded = true;
+            int font = getResources().getIdentifier("ma_shan_zheng", "font", getContext().getPackageName());
+            try {
+                if (font != 0) {
+                    letters.setTypeface(getResources().getFont(font));
+                    return;
+                }
+            } catch (android.content.res.Resources.NotFoundException ignored) { }
+            letters.setTypeface(android.graphics.Typeface.create("cursive", android.graphics.Typeface.NORMAL));
         }
 
         void setMarks(List<Mark> marks) {
             this.marks = marks;
+            ink.clear();
+            for (Mark mark : marks) {
+                if ("text".equals(mark.kind)) {
+                    loadHandwriting();
+                    ink.add(null);
+                } else {
+                    float[][] strokes = "circle".equals(mark.kind)
+                            ? InkStrokes.circle(mark.x, mark.y, mark.radius, density)
+                            : InkStrokes.path(mark.points, "arrow".equals(mark.kind), density);
+                    ink.add(ribbon(strokes, dp(3)));
+                }
+            }
             invalidate();
+        }
+
+        // A single winding path for the entire stroke keeps overlaps solid.
+        // Join the round nib impressions with tangent-sided tapered segments.
+        private Path ribbon(float[][] strokes, float width) {
+            Path path = new Path();
+            for (float[] stroke : strokes) {
+                for (int i = 0; i < stroke.length; i += 3) {
+                    float x = stroke[i], y = stroke[i + 1], r = width * .5f * stroke[i + 2];
+                    path.addCircle(x, y, r, Path.Direction.CW);
+                    if (i == 0) continue;
+                    float px = stroke[i - 3], py = stroke[i - 2], pr = width * .5f * stroke[i - 1];
+                    float dx = x - px, dy = y - py;
+                    float len = (float) Math.hypot(dx, dy);
+                    if (len < .01f) continue;
+                    float nx = -dy / len, ny = dx / len;
+                    path.moveTo(px - nx * pr, py - ny * pr);
+                    path.lineTo(x - nx * r, y - ny * r);
+                    path.lineTo(x + nx * r, y + ny * r);
+                    path.lineTo(px + nx * pr, py + ny * pr);
+                    path.close();
+                }
+            }
+            return path;
         }
 
         @Override protected void onDraw(Canvas canvas) {
@@ -282,88 +330,62 @@ final class ScreenAnnotations {
             getLocationOnScreen(origin);
             canvas.save();
             canvas.translate(-origin[0], -origin[1]);
-            for (Mark mark : marks) {
-                switch (mark.kind) {
-                    case "circle":
-                        path.reset();
-                        path.addCircle(mark.x, mark.y, mark.radius, Path.Direction.CW);
-                        stroke(canvas, mark.color);
-                        break;
-                    case "text":
-                        drawLabel(canvas, mark);
-                        break;
-                    case "arrow":
-                    case "path":
-                        drawPath(canvas, mark);
-                        break;
-                }
+            for (int i = 0; i < marks.size(); i++) {
+                Mark mark = marks.get(i);
+                if (ink.get(i) != null) drawInk(canvas, ink.get(i), mark.color);
             }
+            // Labels stay legible where a pen stroke crosses the writing.
+            for (Mark mark : marks) if ("text".equals(mark.kind)) drawLabel(canvas, mark);
             canvas.restore();
         }
 
-        private void drawPath(Canvas canvas, Mark mark) {
-            float[] points = mark.points;
-            path.reset();
-            path.moveTo(points[0], points[1]);
-            for (int i = 2; i < points.length; i += 2) path.lineTo(points[i], points[i + 1]);
-            if ("arrow".equals(mark.kind)) {
-                float dx = points[2] - points[0];
-                float dy = points[3] - points[1];
-                float length = (float) Math.hypot(dx, dy);
-                float head = Math.min(dp(16), length * .45f);
-                float x = points[2] - dx / length * head;
-                float y = points[3] - dy / length * head;
-                float wingX = -dy / length * head * .55f;
-                float wingY = dx / length * head * .55f;
-                path.moveTo(x + wingX, y + wingY);
-                path.lineTo(points[2], points[3]);
-                path.lineTo(x - wingX, y - wingY);
-            }
-            stroke(canvas, mark.color);
+        private static int halo(int color) {
+            return android.graphics.Color.luminance(color) > .34f ? 0xec101931 : 0xf5ffffff;
         }
 
-        private void stroke(Canvas canvas, int color) {
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setColor(0xe5111828);
-            paint.setStrokeWidth(dp(6));
+        private void drawInk(Canvas canvas, Path path, int color) {
+            paint.setStyle(Paint.Style.FILL_AND_STROKE);
+            paint.setColor(halo(color));
+            paint.setStrokeWidth(dp(2.1f));
             canvas.drawPath(path, paint);
+            paint.setStyle(Paint.Style.FILL);
             paint.setColor(color);
-            paint.setStrokeWidth(dp(3));
             canvas.drawPath(path, paint);
         }
 
         private void drawLabel(Canvas canvas, Mark mark) {
-            float gutter = dp(5);
-            float padding = dp(9);
-            int maxWidth = (int) Math.min(dp(280), getWidth() - 2 * (padding + gutter));
+            float margin = dp(8);
+            int maxWidth = (int) Math.min(dp(280), getWidth() - margin * 2);
             if (maxWidth < 1) return;
-            int textWidth = Math.max(1, Math.min(maxWidth, (int) Math.ceil(letters.measureText(mark.text))));
-            StaticLayout text = StaticLayout.Builder.obtain(mark.text, 0, mark.text.length(), letters, textWidth)
+            letters.setStyle(Paint.Style.FILL);
+            int width = Math.min(maxWidth, Math.max(1, (int) Math.ceil(letters.measureText(mark.text) + dp(1))));
+            StaticLayout text = StaticLayout.Builder.obtain(mark.text, 0, mark.text.length(), letters, width)
                     .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-                    .setIncludePad(false)
-                    .setMaxLines(3)
+                    .setIncludePad(true)
+                    .setMaxLines(10)
                     .setEllipsize(TextUtils.TruncateAt.END)
                     .build();
-            float width = textWidth + 2 * padding;
-            float height = text.getHeight() + 2 * gutter;
-            float x = Math.max(origin[0] + gutter, Math.min(mark.x, origin[0] + getWidth() - width - gutter));
-            float y = Math.max(origin[1] + gutter, Math.min(mark.y, origin[1] + getHeight() - height - gutter));
-            label.set(x, y, x + width, y + height);
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(0xf0111828);
-            canvas.drawRoundRect(label, dp(7), dp(7), paint);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(dp(1));
-            paint.setColor(mark.color);
-            canvas.drawRoundRect(label, dp(7), dp(7), paint);
+            float height = text.getHeight() + dp(4);
+            float x = Math.max(origin[0] + margin, Math.min(mark.x, origin[0] + getWidth() - width - margin));
+            float y = Math.max(origin[1] + margin, Math.min(mark.y, origin[1] + getHeight() - height - margin));
             canvas.save();
-            canvas.translate(x + padding, y + gutter);
+            canvas.translate(x, y);
+            canvas.rotate(-1.7f, width * .5f, height * .5f);
+            letters.setColor(halo(mark.color));
+            letters.setStrokeWidth(dp(3.5f));
+            letters.setStyle(Paint.Style.FILL_AND_STROKE);
             text.draw(canvas);
+            letters.setStyle(Paint.Style.FILL);
+            letters.setColor(mark.color);
+            text.draw(canvas);
+            if (text.getLineCount() == 1 && width > dp(18)) {
+                float base = text.getLineBottom(0) + dp(1);
+                float[] underline = {dp(1), base, width * .45f, base - dp(1.4f), width - dp(1), base + dp(.35f)};
+                drawInk(canvas, ribbon(InkStrokes.path(underline, false, density), dp(1.65f)), mark.color);
+            }
             canvas.restore();
         }
 
-        private float dp(float value) {
-            return value * density;
-        }
+        private float dp(float value) { return value * density; }
     }
 }

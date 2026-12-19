@@ -10,13 +10,14 @@ import (
 type screenFrame struct {
 	source     image.Rectangle
 	view, full image.Point
+	rotation   int
 }
 
 func fullPreview(full image.Point) screenFrame {
 	if full.X <= 0 || full.Y <= 0 || full.X > 16384 || full.Y > 16384 {
 		return screenFrame{}
 	}
-	return screenFrame{image.Rectangle{Max: full}, previewSize(full), full}
+	return screenFrame{image.Rectangle{Max: full}, previewSize(full), full, -1}
 }
 
 func (f screenFrame) point(x, y int) (int, int, error) {
@@ -51,13 +52,14 @@ func (g guest) checkFrame() error {
 	if g.frame == nil {
 		return nil
 	}
-	size := g.displaySize()
+	size, rotation := g.displayGeometry()
 	if size == (image.Point{}) {
 		return nil
 	}
 	if g.frame.full == (image.Point{}) {
 		*g.frame = fullPreview(size)
-	} else if g.frame.full != size {
+		g.frame.rotation = rotation
+	} else if g.frame.full != size || (rotation >= 0 && g.frame.rotation >= 0 && rotation != g.frame.rotation) {
 		return fmt.Errorf("display changed; inspect the current screen again before acting")
 	}
 	return nil
@@ -67,7 +69,7 @@ func (g guest) screenActions(name string, args parsedArguments) (parsedArguments
 	if err := g.checkFrame(); err != nil {
 		return parsedArguments{}, err
 	}
-	if g.frame == nil || g.frame.view == g.frame.full {
+	if g.frame == nil || g.frame.full == (image.Point{}) {
 		return args, nil
 	}
 	return g.frame.mapActions(name, args)

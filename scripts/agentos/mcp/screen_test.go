@@ -59,14 +59,14 @@ func TestTransparentScreenRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg, err := png.DecodeConfig(bytes.NewReader(data))
-	if err != nil || rawCalls != 1 || cfg.Width != 461 || cfg.Height != 1024 {
+	if err != nil || rawCalls != 1 || cfg.Width != 432 || cfg.Height != 960 {
 		t.Fatalf("capture %v %v", cfg, err)
 	}
-	_, err = g.call(ctx, "tap", map[string]int{"x": 460, "y": 1023})
+	_, err = g.call(ctx, "tap", map[string]int{"x": 431, "y": 959})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = g.call(ctx, "swipe", map[string]int{"x1": 230, "y1": 512, "x2": 0, "y2": 0, "duration_ms": 350})
+	_, err = g.call(ctx, "swipe", map[string]int{"x1": 216, "y1": 480, "x2": 0, "y2": 0, "duration_ms": 350})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +80,7 @@ func TestTransparentScreenRoundTrip(t *testing.T) {
 	if _, err = g.mapUI(content{Type: "text", Text: `<hierarchy width="1280" height="576"><node bounds="[12,20][20,28]"/></hierarchy>`}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = g.call(ctx, "tap", map[string]int{"x": 1023, "y": 460}); err != nil || len(commands) != 3 || commands[2] != "input tap 1279 575" {
+	if _, err = g.call(ctx, "tap", map[string]int{"x": 959, "y": 431}); err != nil || len(commands) != 3 || commands[2] != "input tap 1279 575" {
 		t.Fatalf("new orientation: %v %v", commands, err)
 	}
 }
@@ -102,8 +102,8 @@ func TestRawLayoutFallback(t *testing.T) {
 		}
 		return pngData.Bytes(), nil
 	}
-	_, frame, err := g.capture(context.Background())
-	if err != nil || calls != 2 || frame.view != image.Pt(1024, 512) {
+	_, frame, err := g.capture(context.Background(), false)
+	if err != nil || calls != 2 || frame.view != image.Pt(960, 480) {
 		t.Fatalf("fallback: %v, %v", frame, err)
 	}
 }

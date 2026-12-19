@@ -206,6 +206,7 @@ func handle(ctx context.Context, message []byte, guest guest, initialized *bool)
 }
 
 type argumentSchema struct {
+	Default   any    `json:"default,omitempty"`
 	Items     any    `json:"items,omitempty"`
 	MaxItems  int    `json:"maxItems,omitempty"`
 	Type      string `json:"type"`
@@ -251,8 +252,8 @@ var tools = []toolDefinition{
 	scriptTool(), annotationTool(),
 	{"ui_dump", "Inspect the current Android accessibility tree for labels, control IDs and screen bounds. Returns a labeled view hierarchy fallback if accessibility is unavailable.",
 		inputSchema{Type: "object", Properties: map[string]argumentSchema{}}},
-	{"screenshot", "Observe the current Android screen as a PNG. Use directly for video frames, images, canvas, layout or other visual evidence, or to complement accessibility data.",
-		inputSchema{Type: "object", Properties: map[string]argumentSchema{}}},
+	{"screenshot", "Observe the Android screen as a PNG for video frames, images, canvas, layout or visual evidence. Omit original by default. Use original:true only when tiny text, icons or fine detail cannot be resolved otherwise. Use coordinates directly from the most recent image or UI bounds. Never rescale them.",
+		inputSchema{Type: "object", Properties: map[string]argumentSchema{"original": {Type: "boolean", Default: false}}}},
 	{"tap", "Tap a point in Android screen coordinates identified from the screen or accessibility bounds.",
 		inputSchema{Type: "object", Properties: coordinates("x", "y"), Required: []string{"x", "y"}}},
 	{"swipe", "Swipe between two Android screen coordinates identified from the screen or accessibility bounds. Duration defaults to 300 ms.",
@@ -296,6 +297,15 @@ func (tool *toolDefinition) parseArguments(raw json.RawMessage) (parsedArguments
 		rule, exists := tool.InputSchema.Properties[name]
 		if !exists {
 			return parsedArguments{}, fmt.Errorf("unknown argument %q", name)
+		}
+		if rule.Type == "boolean" {
+			if string(rawValue) != "true" && string(rawValue) != "false" {
+				return parsedArguments{}, fmt.Errorf("%s must be a boolean", name)
+			}
+			if string(rawValue) == "true" {
+				arguments.numbers[name] = 1
+			}
+			continue
 		}
 		if rule.Type == "array" {
 			var list []json.RawMessage

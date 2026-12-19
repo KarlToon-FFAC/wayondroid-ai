@@ -64,6 +64,8 @@ jobs:
           mkdir -p "$classes"
           javac --release 8 -encoding UTF-8 -d "$classes" src/ai/agentos/console/FloatingButtonTouchStateMachine.java tests/FloatingDockGestureBoundsTest.java
           java -cp "$classes" ai.agentos.console.FloatingDockGestureBoundsTest
+          javac --release 8 -encoding UTF-8 -d "$classes" src/ai/agentos/console/InkStrokes.java tests/InkStrokesTest.java
+          java -cp "$classes" ai.agentos.console.InkStrokesTest
           javac --release 8 -d "$classes" ../../../app/src/main/java/com/hexadecinull/vineos/domain/BundledDaemon.java ../host/BundledDaemonTest.java
           java -ea -cp "$classes" com.hexadecinull.vineos.domain.BundledDaemonTest "$(mktemp -d)"
           javac --release 8 -encoding UTF-8 -d "$classes" ../../../app/src/main/java/com/hexadecinull/vineos/domain/ClipboardMailbox.java ../host/ClipboardMailboxTest.java

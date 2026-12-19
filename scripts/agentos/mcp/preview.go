@@ -3,14 +3,16 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"image"
+	"image/color"
 	"image/png"
 	"math"
 )
 
 const (
-	previewMaxEdge   = 1024
+	previewMaxEdge   = 960
 	previewMaxPixels = 600_000
 	captureMaxEdge   = 8192
 	captureMaxPixels = 16 * 1024 * 1024
@@ -82,20 +84,101 @@ func previewPNG(ctx context.Context, data []byte, crop image.Rectangle, native b
 			SubImage(image.Rectangle) image.Image
 		}).SubImage(crop)
 	} else {
-		decoded, err = scalePreview(ctx, decoded.(image.RGBA64Image), crop, size)
+		decoded, err = readablePreview(ctx, decoded.(image.RGBA64Image), crop, size)
 		if err != nil {
 			return nil, emptyRect, emptySize, emptySize, err
 		}
 	}
-	output := &previewWriter{ctx: ctx}
-	encoder := png.Encoder{CompressionLevel: png.BestSpeed}
-	if err := encoder.Encode(output, decoded); err != nil {
+	output, err := encodePreview(ctx, decoded)
+	if err != nil {
 		return nil, emptyRect, emptySize, emptySize, fmt.Errorf("encode screenshot preview: %w", err)
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, emptyRect, emptySize, emptySize, err
+	return output, crop, size, captureSize, nil
+}
+
+func encodePreview(ctx context.Context, source image.Image) ([]byte, error) {
+	// BestCompression adds substantially more CPU time for small additional
+	// byte savings on UI previews. Both levels preserve the same pixels.
+	const level = png.DefaultCompression
+	encoded, err := encodePreviewLevel(ctx, source, level)
+	if err != nil {
+		return nil, err
 	}
-	return output.Bytes(), crop, size, captureSize, nil
+	palette, err := exactPreviewPalette(ctx, source)
+	if err != nil {
+		return nil, err
+	}
+	if palette != nil {
+		indexed, err := encodePreviewLevel(ctx, palette, level)
+		if err != nil {
+			return nil, err
+		}
+		if len(indexed) < len(encoded) {
+			return indexed, nil
+		}
+	}
+	return encoded, nil
+}
+
+func encodePreviewLevel(ctx context.Context, source image.Image, level png.CompressionLevel) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	output := &previewWriter{ctx: ctx}
+	encoder := png.Encoder{CompressionLevel: level}
+	if err := encoder.Encode(output, source); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return output.Bytes(), nil
+}
+
+func exactPreviewPalette(ctx context.Context, source image.Image) (*image.Paletted, error) {
+	var pixels []byte
+	var stride int
+	var requireOpaque bool
+	switch img := source.(type) {
+	case *image.NRGBA:
+		pixels, stride = img.Pix, img.Stride
+	case *image.RGBA:
+		pixels, stride = img.Pix, img.Stride
+		requireOpaque = true
+	default:
+		// PNG already supports grayscale and palette images directly. It
+		// writes 16-bit images at their original precision.
+		return nil, nil
+	}
+	bounds := source.Bounds()
+	indexed := image.NewPaletted(bounds, nil)
+	indices := make(map[uint32]uint8, 256)
+	var colors [256]uint32
+	for y := 0; y < bounds.Dy(); y++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		input := pixels[y*stride : y*stride+bounds.Dx()*4]
+		row := indexed.Pix[y*indexed.Stride : y*indexed.Stride+bounds.Dx()]
+		for x := range row {
+			key := binary.LittleEndian.Uint32(input[x*4:])
+			index, found := indices[key]
+			if !found {
+				if (requireOpaque && uint8(key>>24) != 255) || len(indices) == len(colors) {
+					return nil, nil
+				}
+				index = uint8(len(indices))
+				indices[key] = index
+				colors[index] = key
+			}
+			row[x] = index
+		}
+	}
+	indexed.Palette = make(color.Palette, len(indices))
+	for i, key := range colors[:len(indices)] {
+		indexed.Palette[i] = color.NRGBA{R: uint8(key), G: uint8(key >> 8), B: uint8(key >> 16), A: uint8(key >> 24)}
+	}
+	return indexed, nil
 }
 
 type previewReader struct {

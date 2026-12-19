@@ -18,11 +18,11 @@ func TestPreviewSize(t *testing.T) {
 	for _, tc := range []struct {
 		source, want image.Point
 	}{
-		{image.Pt(576, 1280), image.Pt(461, 1024)},
-		{image.Pt(3200, 1440), image.Pt(1024, 461)},
+		{image.Pt(576, 1280), image.Pt(432, 960)},
+		{image.Pt(3200, 1440), image.Pt(960, 432)},
 		{image.Pt(2000, 2000), image.Pt(774, 774)},
-		{image.Pt(300, 1000), image.Pt(300, 1000)},
-		{image.Pt(1, 8192), image.Pt(1, 1024)},
+		{image.Pt(300, 1000), image.Pt(288, 960)},
+		{image.Pt(1, 8192), image.Pt(1, 960)},
 		{image.Pt(0, 1), image.Point{}},
 	} {
 		if got := previewSize(tc.source); got != tc.want {
@@ -150,6 +150,114 @@ func TestScalePreviewTwoAxes(t *testing.T) {
 				t.Fatalf("filtered pixel (%d, %d) = %v, want %v", x, y, got, want)
 			}
 		}
+	}
+}
+
+func TestEncodePreviewExactPalette(t *testing.T) {
+	source := image.NewNRGBA(image.Rect(10, 20, 138, 148))
+	colors := []color.NRGBA{
+		{R: 53, G: 28, B: 233, A: 0},
+		{R: 245, G: 162, B: 110, A: 1},
+		{R: 233, G: 98, B: 53, A: 127},
+		{R: 114, G: 185, B: 227, A: 255},
+	}
+	for y := source.Rect.Min.Y; y < source.Rect.Max.Y; y++ {
+		for x := source.Rect.Min.X; x < source.Rect.Max.X; x++ {
+			source.SetNRGBA(x, y, colors[(x+y)%len(colors)])
+		}
+	}
+	ctx := context.Background()
+	result, err := encodePreview(ctx, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := png.Decode(bytes.NewReader(result))
+	if err != nil {
+		t.Fatal(err)
+	}
+	palette, ok := decoded.(*image.Paletted)
+	if !ok {
+		t.Fatalf("compact indexed encoding produced %T", decoded)
+	}
+	for y := 0; y < source.Rect.Dy(); y++ {
+		for x := 0; x < source.Rect.Dx(); x++ {
+			want := source.NRGBAAt(x+source.Rect.Min.X, y+source.Rect.Min.Y)
+			got := color.NRGBAModel.Convert(palette.At(x, y)).(color.NRGBA)
+			if got != want {
+				t.Fatalf("decoded pixel (%d, %d) = %v, want %v", x, y, got, want)
+			}
+		}
+	}
+}
+
+func TestEncodePreviewSkipsLargerAndInexactPalettes(t *testing.T) {
+	ctx := context.Background()
+	small := image.NewNRGBA(image.Rect(0, 0, 1, 1))
+	small.SetNRGBA(0, 0, color.NRGBA{R: 0xae, G: 0xc4, B: 0x50, A: 0xff})
+	encoded, err := encodePreview(ctx, small)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := png.Decode(bytes.NewReader(encoded))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := decoded.(*image.Paletted); ok {
+		t.Fatal("indexed encoding added bytes to a single-pixel image")
+	}
+	gradient := image.NewRGBA(image.Rect(0, 0, 257, 1))
+	for x := 0; x < 257; x++ {
+		gradient.SetRGBA(x, 0, color.RGBA{R: uint8(x), G: uint8(x >> 8), A: 255})
+	}
+	if palette, err := exactPreviewPalette(ctx, gradient); palette != nil || err != nil {
+		t.Fatalf("accepted more than 256 exact colors: %v %v", palette, err)
+	}
+}
+
+func BenchmarkPreviewEncoding(b *testing.B) {
+	for _, fixture := range []string{"text", "thumbnail", "flat-text"} {
+		size := image.Pt(1440, 3200)
+		if fixture == "flat-text" {
+			size = image.Pt(920, 2048)
+		}
+		img := screenshotTestUI(size.X, size.Y)
+		switch fixture {
+		case "thumbnail":
+			addPreviewThumbnail(img)
+		case "flat-text":
+			draw.Draw(img, image.Rect(0, 0, size.X, 24*(size.X/144)), image.NewUniform(color.RGBA{80, 95, 180, 255}), image.Point{}, draw.Src)
+		}
+		ctx := context.Background()
+		source, err := scalePreview(ctx, img, img.Bounds(), previewSize(img.Bounds().Size()))
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.Run(fixture, func(b *testing.B) {
+			for _, mode := range []struct {
+				name   string
+				encode func() ([]byte, error)
+			}{
+				{"BestSpeed", func() ([]byte, error) { return encodePreviewLevel(ctx, source, png.BestSpeed) }},
+				{"DefaultCompression", func() ([]byte, error) { return encodePreviewLevel(ctx, source, png.DefaultCompression) }},
+				{"BestCompression", func() ([]byte, error) { return encodePreviewLevel(ctx, source, png.BestCompression) }},
+				{"selected", func() ([]byte, error) { return encodePreview(ctx, source) }},
+			} {
+				b.Run(mode.name, func(b *testing.B) {
+					var encoded []byte
+					var err error
+					b.ReportAllocs()
+					b.ResetTimer()
+					for i := 0; i < b.N; i++ {
+						encoded, err = mode.encode()
+						if err != nil {
+							b.Fatal(err)
+						}
+					}
+					b.StopTimer()
+					b.ReportMetric(float64(len(encoded)), "output-B")
+				})
+			}
+		})
 	}
 }
 

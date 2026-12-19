@@ -107,6 +107,24 @@ endian = 'little'
 EOF
 
 if [ ! -f "$BUILD_DIR/build.ninja" ]; then
+    # Meson has only one download URL for libdrm. Pre-fill its cache on CI
+    # from either source, using the exact archive digest in the pinned Mesa tree.
+    if [ "${CI:-}" = true ]; then
+        wrap="$MESA_DIR/subprojects/libdrm.wrap"
+        filename="$(awk '$1=="source_filename" {print $3}' "$wrap")"
+        digest="$(awk '$1=="source_hash" {print $3}' "$wrap")"
+        [[ "$filename" =~ ^libdrm-[0-9.]+\.tar\.xz$ && "$digest" =~ ^[a-f0-9]{64}$ ]]
+        cache="$MESA_DIR/subprojects/packagecache/$filename"
+        mkdir -p "$(dirname "$cache")"
+        for base in https://sources.buildroot.net/libdrm https://dri.freedesktop.org/libdrm; do
+            if curl -fsSL --retry 2 --connect-timeout 10 --max-time 45 "$base/$filename" -o "$cache.part" &&
+                echo "$digest  $cache.part" | sha256sum -c -; then
+                mv "$cache.part" "$cache"
+                break
+            fi
+        done
+        echo "$digest  $cache" | sha256sum -c -
+    fi
     PKG_CONFIG_LIBDIR="$PC_DIR" meson setup "$BUILD_DIR" "$MESA_DIR" \
         --cross-file "$OUT_DIR/cross.txt" \
         -Dplatforms=android -Dandroid-stub=true -Dandroid-libbacktrace=disabled \

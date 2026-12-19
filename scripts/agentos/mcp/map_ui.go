@@ -20,33 +20,40 @@ var (
 )
 
 func (g guest) displaySize() image.Point {
+	size, _ := g.displayGeometry()
+	return size
+}
+
+func (g guest) displayGeometry() (image.Point, int) {
 	if g.a11yDirectory == "" {
-		return image.Point{}
+		return image.Point{}, -1
 	}
 	dir, err := os.Lstat(g.a11yDirectory)
 	if err != nil || !dir.IsDir() {
-		return image.Point{}
+		return image.Point{}, -1
 	}
 	path := filepath.Join(g.a11yDirectory, "display.size")
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return image.Point{}
+		return image.Point{}, -1
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() {
-		return image.Point{}
+		return image.Point{}, -1
 	}
 	const limit = 32
 	data, err := io.ReadAll(io.LimitReader(file, limit+1))
 	if err != nil || len(data) > limit {
-		return image.Point{}
+		return image.Point{}, -1
 	}
-	width, height, ok := strings.Cut(strings.TrimRight(string(data), "\r\n"), " ")
-	if !ok {
-		return image.Point{}
+	width, rest, _ := strings.Cut(strings.TrimRight(string(data), "\r\n"), " ")
+	height, rotation, _ := strings.Cut(rest, " ")
+	size := parseDisplaySize(width, height)
+	if size == (image.Point{}) || strings.Contains(rotation, " ") {
+		return image.Point{}, -1
 	}
-	return parseDisplaySize(width, height)
+	return size, parseDisplayRotation(rotation)
 }
 
 func parseDisplaySize(width, height string) image.Point {
@@ -59,15 +66,15 @@ func parseDisplaySize(width, height string) image.Point {
 	return image.Pt(int(x), int(y))
 }
 
-func (g guest) mapUI(c content) (content, error) {
-	full := g.displaySize()
-	if full == (image.Point{}) && g.frame != nil {
-		full = g.frame.full
+func parseDisplayRotation(value string) int {
+	if len(value) == 1 && value[0] >= '0' && value[0] <= '3' {
+		return int(value[0] - '0')
 	}
+	return -1
+}
+
+func (g guest) mapUI(c content) (content, error) {
 	if strings.HasPrefix(c.Text, "Fallback activity View Hierarchy\n") {
-		if g.frame != nil {
-			*g.frame = fullPreview(full)
-		}
 		c.Text = activityBounds.ReplaceAllString(c.Text, `$1`)
 		c.Text += "\nScreen coordinates are unavailable for this activity hierarchy."
 		return c, nil
@@ -78,6 +85,7 @@ func (g guest) mapUI(c content) (content, error) {
 	encoder := xml.NewEncoder(&output)
 	var frame screenFrame
 	foundRoot := false
+	removedBounds := false
 	for {
 		token, err := decoder.Token()
 		if err == io.EOF {
@@ -89,24 +97,26 @@ func (g guest) mapUI(c content) (content, error) {
 		if element, ok := token.(xml.StartElement); ok {
 			if !foundRoot {
 				foundRoot = true
-				if size := hierarchyDisplaySize(element); size != (image.Point{}) {
-					full = size
+				frame = g.hierarchyFrame(element)
+				if frame.full != (image.Point{}) {
+					setUIAttribute(&element, "width", strconv.Itoa(frame.view.X))
+					setUIAttribute(&element, "height", strconv.Itoa(frame.view.Y))
 				}
-				frame = fullPreview(full)
-				if frame == (screenFrame{}) {
-					if g.frame != nil {
-						*g.frame = frame
-					}
-					return c, nil
-				}
-				setUIAttribute(&element, "width", strconv.Itoa(frame.view.X))
-				setUIAttribute(&element, "height", strconv.Itoa(frame.view.Y))
-			} else if element.Name.Local == "node" && frame.view != frame.full {
-				for i, attr := range element.Attr {
+			} else if element.Name.Local == "node" {
+				attributes := element.Attr[:0]
+				for _, attr := range element.Attr {
 					if attr.Name == (xml.Name{Local: "bounds"}) {
-						element.Attr[i].Value = scaleNodeBounds(attr.Value, frame)
+						if frame.full == (image.Point{}) {
+							removedBounds = true
+							continue
+						}
+						if frame.view != frame.full {
+							attr.Value = scaleNodeBounds(attr.Value, frame)
+						}
 					}
+					attributes = append(attributes, attr)
 				}
+				element.Attr = attributes
 			}
 			token = element
 		}
@@ -117,24 +127,54 @@ func (g guest) mapUI(c content) (content, error) {
 	if err := encoder.Close(); err != nil {
 		return content{}, fmt.Errorf("write UI hierarchy: %w", err)
 	}
-	if g.frame != nil {
+	if frame.full == (image.Point{}) && !removedBounds {
+		return c, nil
+	}
+	if g.frame != nil && frame.full != (image.Point{}) {
 		*g.frame = frame
 	}
 	c.Text = output.String()
 	return c, nil
 }
 
-func hierarchyDisplaySize(element xml.StartElement) image.Point {
+func (g guest) hierarchyFrame(element xml.StartElement) screenFrame {
 	var width, height string
+	rotation := -1
 	for _, attr := range element.Attr {
 		switch attr.Name {
 		case xml.Name{Local: "width"}:
 			width = attr.Value
 		case xml.Name{Local: "height"}:
 			height = attr.Value
+		case xml.Name{Local: "rotation"}:
+			rotation = parseDisplayRotation(attr.Value)
 		}
 	}
-	return parseDisplaySize(width, height)
+	full := parseDisplaySize(width, height)
+	publishedSize, publishedRotation := g.displayGeometry()
+	if full == (image.Point{}) {
+		if publishedSize != (image.Point{}) {
+			if rotation >= 0 && publishedRotation >= 0 && rotation != publishedRotation {
+				// The dimensions and hierarchy describe different orientations.
+				return screenFrame{}
+			}
+			full = publishedSize
+		} else if g.frame != nil && rotation >= 0 && g.frame.rotation == rotation {
+			full = g.frame.full
+		}
+	}
+	frame := fullPreview(full)
+	if frame.full == (image.Point{}) {
+		return frame
+	}
+	if rotation < 0 && publishedSize == full {
+		rotation = publishedRotation
+	}
+	frame.rotation = rotation
+	if g.frame != nil && g.frame.full == full && g.frame.view == full {
+		frame.view = full
+	}
+	return frame
 }
 
 func setUIAttribute(element *xml.StartElement, name, value string) {
