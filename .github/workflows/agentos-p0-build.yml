@@ -167,19 +167,26 @@ jobs:
         run: |
           set -euo pipefail
           (cd dist && sha256sum -c SHA256SUMS.txt)
-          source dist/BUILD_INFO.txt
+          read_info() { awk -F= -v k="$1" '$1==k {sub(/^[^=]*=/, ""); print; exit}' dist/BUILD_INFO.txt; }
+          release_tag="$(read_info release_tag)"
+          version_name="$(read_info version_name)"
+          version_code="$(read_info version_code)"
+          short_commit="$(read_info short_commit)"
+          signing_cert_sha256="$(read_info signing_cert_sha256)"
+          agentos_version_code="$(read_info agentos_version_code)"
+          agentos_vosk_bundled="$(read_info agentos_vosk_bundled)"
           tag="${release_tag:-p0-${GITHUB_SHA:0:12}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}}"
-          notes="$(cat <<EOF
-Installable debug APK for unrooted Android host P0A (signed with fixed public testkey for in-app upgrades).
-
-- **Host APK**: `wayondroid-ai-p0-debug.apk` (`com.hexadecinull.vineos.debug`)
-- **Version**: `${version_name}` (versionCode `${version_code}`)
-- **Commit**: `${short_commit}`
-- **Signing Cert SHA-256**: `${signing_cert_sha256}`
-- **Guest AgentOS APK**: `AgentOS.apk` (`ai.agentos.console`, versionCode `${agentos_version_code}`, offline Vosk bundled: `${agentos_vosk_bundled}`)
-
-Software-rendering baseline; GPU libraries and Guest ROM are not included.
-EOF
-)"
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA"             --title "AgentOS P0 ${version_name}" --prerelease             --notes "$notes"             dist/wayondroid-ai-p0-debug.apk dist/AgentOS.apk dist/SHA256SUMS.txt dist/BUILD_INFO.txt
+          {
+            printf 'Installable debug APK for unrooted Android host P0A (signed with fixed public testkey for in-app upgrades).\n\n'
+            printf -- '- **Host APK**: `wayondroid-ai-p0-debug.apk` (`com.hexadecinull.vineos.debug`)\n'
+            printf -- '- **Version**: `%s` (versionCode `%s`)\n' "$version_name" "$version_code"
+            printf -- '- **Commit**: `%s`\n' "$short_commit"
+            printf -- '- **Signing Cert SHA-256**: `%s`\n' "$signing_cert_sha256"
+            printf -- '- **Guest AgentOS APK**: `AgentOS.apk` (`ai.agentos.console`, versionCode `%s`, offline Vosk bundled: `%s`)\n\n' "$agentos_version_code" "$agentos_vosk_bundled"
+            printf 'Software-rendering baseline; GPU libraries and Guest ROM are not included.\n'
+          } > dist/RELEASE_NOTES.md
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "AgentOS P0 ${version_name}" --prerelease \
+            --notes-file dist/RELEASE_NOTES.md \
+            dist/wayondroid-ai-p0-debug.apk dist/AgentOS.apk dist/SHA256SUMS.txt dist/BUILD_INFO.txt
           echo "Release: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$tag" >> "$GITHUB_STEP_SUMMARY"
