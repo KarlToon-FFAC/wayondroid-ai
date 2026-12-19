@@ -21,6 +21,7 @@ import android.view.KeyEvent;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
 import android.widget.Toast;
 
 import org.xmlpull.v1.XmlSerializer;
@@ -58,6 +59,7 @@ public final class GuestAccessibilityService extends AccessibilityService {
     private ApprovalPrompt approval;
     private LiveFeedback feedback;
     private ScreenAnnotations annotations;
+    private GuestClipboard clipboard;
 
     @Override protected void onServiceConnected() {
         super.onServiceConnected();
@@ -77,6 +79,9 @@ public final class GuestAccessibilityService extends AccessibilityService {
         if (annotations != null) annotations.clear();
         annotations = new ScreenAnnotations(this);
         refreshPermissionWindow();
+        if (clipboard == null) clipboard = new GuestClipboard(this, handler, this::isProtectedClipboardWindow);
+        else clipboard.close();
+        clipboard.start();
         handler.removeCallbacks(poll);
         handler.post(poll);
         if (floating != null) floating.close();
@@ -103,12 +108,15 @@ public final class GuestAccessibilityService extends AccessibilityService {
         if (isPermissionController(event.getPackageName())) {
             feedback.setPermissionWindow(true);
             if (annotations != null) annotations.clear();
+            if (clipboard != null) clipboard.blockPull();
         } else if (feedback.isPermissionWindow()) {
             refreshPermissionWindow();
         }
     }
 
-    @Override public void onInterrupt() { }
+    @Override public void onInterrupt() {
+        if (clipboard != null) clipboard.blockPull();
+    }
 
     static boolean isConnected() {
         return serviceConnected;
@@ -118,6 +126,7 @@ public final class GuestAccessibilityService extends AccessibilityService {
         connected = false;
         serviceConnected = false;
         handler.removeCallbacks(poll);
+        if (clipboard != null) clipboard.close();
         if (pendingGesture != null) pendingGesture.finish(false, "Accessibility service disconnected");
         if (marker != null) marker.delete();
         if (approval != null) {
@@ -235,7 +244,10 @@ public final class GuestAccessibilityService extends AccessibilityService {
             annotations.poll(awaitingApproval || settingsForeground
                     || (feedback != null && feedback.isPermissionWindow()));
         }
-        if (pendingGesture == null && request.renameTo(claimed)) receive(awaitingApproval);
+        clipboard.poll();
+        if (pendingGesture == null && !clipboard.isPullActive() && request.renameTo(claimed)) {
+            receive(awaitingApproval);
+        }
         handler.postDelayed(poll, 200);
     }
 
@@ -525,6 +537,30 @@ public final class GuestAccessibilityService extends AccessibilityService {
         return packageName != null && ("com.android.permissioncontroller".contentEquals(packageName)
                 || "com.google.android.permissioncontroller".contentEquals(packageName)
                 || "com.android.packageinstaller".contentEquals(packageName));
+    }
+
+    private boolean isProtectedClipboardWindow() {
+        if (!connected || pendingGesture != null || approval.update(false)
+                || feedback.isPermissionWindow()) return true;
+        // The clipboard chip may be focused while a permission dialog is still visible beneath it.
+        boolean permissionWindow = false;
+        for (AccessibilityWindowInfo window : getWindows()) {
+            try {
+                if (window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION
+                        && window.getType() != AccessibilityWindowInfo.TYPE_SYSTEM) continue;
+                AccessibilityNodeInfo root = window.getRoot();
+                if (root != null) {
+                    try {
+                        permissionWindow |= isPermissionController(root.getPackageName());
+                    } finally {
+                        root.recycle();
+                    }
+                }
+            } finally {
+                window.recycle();
+            }
+        }
+        return permissionWindow;
     }
 
     private String dump() throws IOException {

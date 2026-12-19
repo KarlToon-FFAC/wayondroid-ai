@@ -9,15 +9,19 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.ViewTreeObserver
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
@@ -28,11 +32,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PowerSettingsNew
@@ -50,6 +54,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -67,11 +72,14 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.hexadecinull.vineos.data.models.NavButtonsMode
 import com.hexadecinull.vineos.data.models.ScreenFit
 import com.hexadecinull.vineos.data.models.VMStatus
+import com.hexadecinull.vineos.domain.ClipboardStation
+import com.hexadecinull.vineos.domain.GuestClipboard
 import com.hexadecinull.vineos.helper.GuestProtocol
 import com.hexadecinull.vineos.helper.TouchPoint
 import com.hexadecinull.vineos.pip.GuestChrome
@@ -82,9 +90,17 @@ import com.hexadecinull.vineos.pip.PipPrompt
 import com.hexadecinull.vineos.ui.GuestKeys
 import com.hexadecinull.vineos.ui.viewmodel.VMDisplayViewModel
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 private const val CONTROLS_TIMEOUT_MS = 4000L
+private const val CLIPBOARD_FOCUS_TIMEOUT_MS = 1500L
 
 @Composable
 fun VMDisplayScreen(instanceId: String, onBack: () -> Unit, modifier: Modifier = Modifier, vm: VMDisplayViewModel = hiltViewModel()) {
@@ -98,6 +114,92 @@ fun VMDisplayScreen(instanceId: String, onBack: () -> Unit, modifier: Modifier =
     val pip = LocalPipRequester.current
     val inPip = pip?.hidesChrome == true
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val view = LocalView.current
+    val activity = view.context.findActivity()
+    val clipboardAvailable = !inPip && vm.status == VMStatus.RUNNING && activity != null
+    val clipboardScope = rememberCoroutineScope()
+    val station = remember(view.context, instanceId) { ClipboardStation(view.context, instanceId) }
+    var stationLoadRequest by remember(station) { mutableStateOf(0) }
+    var stationLoaded by remember(station) { mutableStateOf<Boolean?>(null) }
+    var stationSaving by remember(station) { mutableStateOf(false) }
+    var clipboardDialogOpen by remember(instanceId, clipboardAvailable) { mutableStateOf(false) }
+    var clipboardJob by remember(instanceId, clipboardAvailable) { mutableStateOf<Job?>(null) }
+
+    LaunchedEffect(station, stationLoadRequest, clipboardDialogOpen) {
+        if (clipboardDialogOpen && stationLoaded == null) stationLoaded = station.load()
+    }
+
+    fun saveStationChange(change: suspend () -> Boolean) {
+        val host = activity ?: return
+        if (stationLoaded != true || stationSaving) return
+        stationSaving = true
+        clipboardScope.launch {
+            try {
+                if (!change()) {
+                    stationLoaded = null
+                    stationLoadRequest++
+                    Toast.makeText(host, "未能保存中转站更改，请重试", Toast.LENGTH_SHORT).show()
+                }
+            } finally {
+                stationSaving = false
+            }
+        }
+    }
+
+    fun cancelClipboard() {
+        clipboardDialogOpen = false
+        clipboardJob?.cancel()
+    }
+
+    DisposableEffect(lifecycle, instanceId, clipboardAvailable) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) cancelClipboard()
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            cancelClipboard()
+        }
+    }
+
+    fun withClipboardAccess(operation: suspend (Activity) -> String) {
+        if (!clipboardDialogOpen) return
+        clipboardDialogOpen = false
+        val host = activity ?: return
+        if (clipboardJob != null || !clipboardAvailable ||
+            !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) || host.isInPictureInPictureMode
+        ) return
+
+        val job = clipboardScope.launch(start = CoroutineStart.LAZY) {
+            // Android only exposes the phone clipboard after the dialog returns focus to the activity.
+            val focused = withTimeoutOrNull(CLIPBOARD_FOCUS_TIMEOUT_MS) {
+                while (!view.hasWindowFocus() || !host.hasWindowFocus()) delay(16)
+                true
+            } == true
+            if (!focused) {
+                Toast.makeText(host, "未能返回内嵌系统窗口，请重试", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            if (vm.status != VMStatus.RUNNING || host.isInPictureInPictureMode) return@launch
+
+            val windowObserver = view.viewTreeObserver
+            val focusListener = ViewTreeObserver.OnWindowFocusChangeListener { hasFocus ->
+                if (!hasFocus) cancel()
+            }
+            windowObserver.addOnWindowFocusChangeListener(focusListener)
+            try {
+                val message = operation(host)
+                ensureActive()
+                Toast.makeText(host, message, Toast.LENGTH_SHORT).show()
+            } finally {
+                if (windowObserver.isAlive) windowObserver.removeOnWindowFocusChangeListener(focusListener)
+            }
+        }
+        clipboardJob = job
+        job.invokeOnCompletion { clipboardJob = null }
+        job.start()
+    }
+
     LaunchedEffect(lifecycle, instanceId, vm.status, inPip) {
         if (!inPip && vm.status == VMStatus.RUNNING) {
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -192,14 +294,24 @@ fun VMDisplayScreen(instanceId: String, onBack: () -> Unit, modifier: Modifier =
             visible = chrome.controls,
             enter = fadeIn(),
             exit = fadeOut(),
-            modifier = Modifier.align(Alignment.BottomCenter),
+            modifier = Modifier.align(Alignment.BottomCenter)
+                .then(if (avoidCutout) Modifier.windowInsetsPadding(WindowInsets.displayCutout) else Modifier),
         ) {
             GuestControls(
                 onBack = vm::pressBack,
                 onHome = vm::pressHome,
                 onRecents = vm::pressRecents,
-                onExit = onBack,
+                onClipboard = if (clipboardAvailable) {
+                    { if (clipboardJob == null) clipboardDialogOpen = true }
+                } else {
+                    null
+                },
+                onExit = {
+                    cancelClipboard()
+                    onBack()
+                },
                 onStop = {
+                    cancelClipboard()
                     vm.stopInstance()
                     onBack()
                 },
@@ -208,6 +320,7 @@ fun VMDisplayScreen(instanceId: String, onBack: () -> Unit, modifier: Modifier =
                 } else {
                     {
                         // Close the three-finger controls first, then float the guest
+                        cancelClipboard()
                         controlsVisible = navButtons == NavButtonsMode.ALWAYS
                         val result = pip.enter(vm.guestWidth, vm.guestHeight, guestBounds)
                         if (result != EnterResult.ENTERED) pipPrompt = PictureInPictureHelper.promptFor(result)
@@ -225,6 +338,44 @@ fun VMDisplayScreen(instanceId: String, onBack: () -> Unit, modifier: Modifier =
             showHint = navButtons == NavButtonsMode.HIDDEN,
             onClose = onBack,
         )
+
+        if (clipboardAvailable && clipboardDialogOpen) {
+            GuestClipboardDialog(
+                items = station.items,
+                loaded = stationLoaded,
+                saving = stationSaving,
+                onRetryLoad = {
+                    stationLoaded = null
+                    stationLoadRequest++
+                },
+                onTransfer = { push ->
+                    withClipboardAccess { host -> GuestClipboard.transfer(host, instanceId, push) }
+                },
+                onCollect = { fromPhone ->
+                    if (stationLoaded == true && !stationSaving) {
+                        withClipboardAccess { host ->
+                            val result = GuestClipboard.collect(host, instanceId, fromPhone)
+                            currentCoroutineContext().ensureActive()
+                            val message = result.fold(
+                                onSuccess = { text ->
+                                    if (station.add(text)) "已保存到中转站" else "未能保存到中转站，请重试"
+                                },
+                                onFailure = { it.message ?: "收取失败" },
+                            )
+                            currentCoroutineContext().ensureActive()
+                            clipboardDialogOpen = true
+                            message
+                        }
+                    }
+                },
+                onDeliver = { toPhone, text ->
+                    withClipboardAccess { host -> GuestClipboard.deliver(host, instanceId, toPhone, text) }
+                },
+                onRemove = { text -> saveStationChange { station.remove(text) } },
+                onClear = { saveStationChange { station.clear() } },
+                onDismiss = { clipboardDialogOpen = false },
+            )
+        }
 
         pipPrompt?.let { prompt ->
             PipPromptDialog(
@@ -383,6 +534,7 @@ private fun MotionEvent.toPoints(width: Int, height: Int): List<TouchPoint> {
     return List(pointerCount) { i -> TouchPoint(getPointerId(i), getX(i) / w, getY(i) / h) }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun GuestControls(
     onBack: () -> Unit,
@@ -390,27 +542,27 @@ private fun GuestControls(
     onRecents: () -> Unit,
     onExit: () -> Unit,
     onStop: () -> Unit,
+    onClipboard: (() -> Unit)? = null,
     onPip: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    Row(
+    FlowRow(
         modifier = modifier
-            .background(Color.Black.copy(alpha = 0.55f), CircleShape)
-            .padding(horizontal = 16.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(24.dp))
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         ControlButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
-        Spacer(Modifier.width(12.dp))
         ControlButton(onHome) { Icon(Icons.Filled.Home, contentDescription = "Home") }
-        Spacer(Modifier.width(12.dp))
         ControlButton(onRecents) { Icon(Icons.Filled.Square, contentDescription = "Recents") }
-        Spacer(Modifier.width(12.dp))
+        if (onClipboard != null) {
+            ControlButton(onClipboard) { Icon(Icons.Filled.ContentPaste, contentDescription = "剪贴板中转站") }
+        }
         if (onPip != null) {
             ControlButton(onPip) { Icon(Icons.Filled.PictureInPictureAlt, contentDescription = "悬浮小窗 / 画中画") }
-            Spacer(Modifier.width(12.dp))
         }
         ControlButton(onExit) { Icon(Icons.Filled.Close, contentDescription = "Leave, keep running") }
-        Spacer(Modifier.width(12.dp))
         ControlButton(onStop) { Icon(Icons.Filled.PowerSettingsNew, contentDescription = "Stop instance") }
     }
 }

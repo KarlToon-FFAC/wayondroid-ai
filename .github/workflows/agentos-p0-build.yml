@@ -66,6 +66,10 @@ jobs:
           java -cp "$classes" ai.agentos.console.FloatingDockGestureBoundsTest
           javac --release 8 -d "$classes" ../../../app/src/main/java/com/hexadecinull/vineos/domain/BundledDaemon.java ../host/BundledDaemonTest.java
           java -ea -cp "$classes" com.hexadecinull.vineos.domain.BundledDaemonTest "$(mktemp -d)"
+          javac --release 8 -encoding UTF-8 -d "$classes" ../../../app/src/main/java/com/hexadecinull/vineos/domain/ClipboardMailbox.java ../host/ClipboardMailboxTest.java
+          java -ea -cp "$classes" com.hexadecinull.vineos.domain.ClipboardMailboxTest "$(mktemp -d)"
+          javac --release 8 -encoding UTF-8 -d "$classes" ../../../app/src/main/java/com/hexadecinull/vineos/domain/StationStorage.java ../host/StationStorageTest.java
+          java -ea -cp "$classes" com.hexadecinull.vineos.domain.StationStorageTest "$(mktemp -d)"
           javac --release 8 -encoding UTF-8 -d "$classes" \
             src/ai/agentos/console/RealtimeCaption{Priority,Wire}.java \
             tests/RealtimeCaption{Priority,Wire}Test.java
