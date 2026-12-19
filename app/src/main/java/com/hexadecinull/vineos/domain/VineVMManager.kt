@@ -406,6 +406,7 @@ class VineVMManager @Inject constructor(
             }
             now > 0 -> VineService.postCount(context, now)
             else -> {
+                com.hexadecinull.vineos.voice.MicrophoneSession.end(context)
                 context.stopService(Intent(context, VineService::class.java))
                 idleJob = scope.launch {
                     delay(IDLE_SHUTDOWN_MS)

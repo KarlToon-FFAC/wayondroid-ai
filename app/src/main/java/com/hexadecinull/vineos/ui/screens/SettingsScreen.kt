@@ -1,6 +1,15 @@
 package com.hexadecinull.vineos.ui.screens
 
+import android.Manifest
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.Spacer
@@ -13,7 +22,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.hexadecinull.vineos.BuildConfig
 import com.hexadecinull.vineos.data.models.GuestResolution
 import com.hexadecinull.vineos.data.models.NavButtonsMode
@@ -168,6 +180,7 @@ fun SettingsScreen(
                     subtitle = "Put an app from an instance on your home screen",
                     onClick = onOpenShortcuts,
                 )
+                MicrophonePermissionSettings()
             }
 
             SettingsSection(title = "Advanced") {
@@ -414,6 +427,53 @@ fun NavigateSettingsItem(icon: ImageVector, title: String, subtitle: String, onC
         },
         modifier = Modifier.clickable(onClick = onClick),
     )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MicrophonePermissionSettings() {
+    val context = LocalContext.current
+    val permission = Manifest.permission.RECORD_AUDIO
+    var granted by remember(context) {
+        mutableStateOf(context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED)
+    }
+    val requestPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        granted = it
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        granted = context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+    }
+
+    InfoSettingsItem(
+        icon = Icons.Outlined.Mic,
+        title = "Guest microphone",
+        subtitle = (if (granted) "Permission allowed. " else "Permission not granted. ") +
+            "Lets apps in rootless guests use your phone’s microphone while Wayondroid is visible. " +
+            "Guest Android still controls which apps can record.",
+    )
+    FlowRow(
+        modifier = Modifier.padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (!granted) {
+            FilledTonalButton(onClick = { requestPermission.launch(permission) }) {
+                Text("Allow microphone")
+            }
+        }
+        TextButton(onClick = {
+            val appDetails = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", context.packageName, null),
+            )
+            try {
+                context.startActivity(appDetails)
+            } catch (_: ActivityNotFoundException) {
+                Toast.makeText(context, "Open Android Settings, then Apps → Wayondroid → Permissions.", Toast.LENGTH_LONG).show()
+            }
+        }) {
+            Text("Manage permissions")
+        }
+    }
 }
 
 @Composable

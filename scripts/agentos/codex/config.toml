@@ -1,0 +1,22 @@
+model_context_window = 300000
+
+[mcp_servers.agentos]
+command = "/data/local/tmp/agentos/agentos-mcp"
+env_vars = ["ANDROID_DATA", "ANDROID_ROOT", "LD_LIBRARY_PATH", "PATH", "TMPDIR"]
+
+# Only these in-instance tools can run from the non-interactive console.
+[mcp_servers.agentos.tools.ui_dump]
+approval_mode = "approve"
+[mcp_servers.agentos.tools.screenshot]
+approval_mode = "approve"
+[mcp_servers.agentos.tools.key]
+approval_mode = "approve"
+[mcp_servers.agentos.tools.tap]
+approval_mode = "approve"
+[mcp_servers.agentos.tools.swipe]
+approval_mode = "approve"
+[mcp_servers.agentos.tools.input_text]
+approval_mode = "approve"
+
+[mcp_servers.agentos.tools.request_approval]
+approval_mode = "approve"

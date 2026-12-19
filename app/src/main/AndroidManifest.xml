@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- Voice access is opted into from a visible host activity. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <!-- Storage access for ROM images and VM data -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
@@ -47,6 +51,12 @@
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.Wayondroid.Splash">
+        </activity>
+        <provider android:name="com.hexadecinull.vineos.voice.VoiceBridge" android:exported="false" android:authorities="${applicationId}.voicebridge"/>
+        <service android:name=".voice.MicrophoneSession" android:exported="false"
+            android:foregroundServiceType="microphone" />
+        <activity android:name=".voice.VoiceEntry" android:exported="true"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

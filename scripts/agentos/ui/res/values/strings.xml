@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_name">AgentOS 无障碍控制</string>
+    <string name="accessibility_description">让 AgentOS 读取内嵌系统界面并执行点按和滑动。</string>
+</resources>

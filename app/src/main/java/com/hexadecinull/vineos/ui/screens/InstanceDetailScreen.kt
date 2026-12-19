@@ -126,6 +126,11 @@ fun InstanceDetailScreen(
                         Text("Launch")
                     }
                 } else {
+                    if (instance.status == VMStatus.RUNNING) {
+                        Button(onClick = { onLaunch(instance.id) }, modifier = Modifier.weight(1f)) {
+                            Text("Open")
+                        }
+                    }
                     OutlinedButton(onClick = { vm.stop(instance) }, modifier = Modifier.weight(1f)) {
                         Icon(Icons.Filled.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))

@@ -106,7 +106,7 @@ add_executable(vine_pulse
     audio/pulse/pa_wire.cpp
     audio/pulse/aaudio_backend.cpp
 )
-target_link_libraries(vine_pulse PRIVATE aaudio)
+target_link_libraries(vine_pulse PRIVATE aaudio dl)
 target_link_options(vine_pulse PRIVATE -pie -static-libstdc++ -Wl,-z,max-page-size=16384)
 
 # Copied into the guest as its audio HAL service on hosts without AArch32 (the image's is 32-bit only)

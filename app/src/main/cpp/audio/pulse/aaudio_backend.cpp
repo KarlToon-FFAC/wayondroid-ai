@@ -1,6 +1,8 @@
 #include "aaudio_backend.h"
+#include "record_format.h"
 
 #include <aaudio/AAudio.h>
+#include <dlfcn.h>
 
 #include <atomic>
 #include <condition_variable>
@@ -57,6 +59,12 @@ public:
 private:
     static aaudio_data_callback_result_t on_data(AAudioStream*, void* user, void* audio, int32_t frames) {
         auto* d = static_cast<AAudioDevice*>(user);
+        if (frames <= 0) return AAUDIO_CALLBACK_RESULT_CONTINUE;
+        if (d->input_ && d->ss_.format == kS32le) {
+            push_mono_s32(static_cast<const int16_t*>(audio), static_cast<size_t>(frames),
+                          d->ss_.channels, d->push_);
+            return AAUDIO_CALLBACK_RESULT_CONTINUE;
+        }
         const size_t bytes = (size_t)frames * frame_size(d->ss_);
         if (d->input_) d->push_(static_cast<const uint8_t*>(audio), bytes);
         else d->pull_(static_cast<uint8_t*>(audio), bytes);
@@ -73,13 +81,21 @@ private:
         d->cv_.notify_all();
     }
 
-    bool open_stream() {
+    bool open_stream(bool request_voice = true) {
         AAudioStreamBuilder* b = nullptr;
         if (AAudio_createStreamBuilder(&b) != AAUDIO_OK) return false;
         AAudioStreamBuilder_setDirection(b, input_ ? AAUDIO_DIRECTION_INPUT : AAUDIO_DIRECTION_OUTPUT);
         AAudioStreamBuilder_setSampleRate(b, (int32_t)ss_.rate);
-        AAudioStreamBuilder_setChannelCount(b, ss_.channels);
-        AAudioStreamBuilder_setFormat(b, aaudio_format(ss_.format));
+        const bool convert = input_ && ss_.format == kS32le;
+        // The physical capture session lives here, outside the guest's
+        // AudioRecord effects chain. Request the device's VoIP processing.
+        // This entry point first appeared in API 28. Keep API 26 usable.
+        using SetPreset = void (*)(AAudioStreamBuilder*, int32_t);
+        const auto set_preset = convert && request_voice ? reinterpret_cast<SetPreset>(
+            dlsym(RTLD_DEFAULT, "AAudioStreamBuilder_setInputPreset")) : nullptr;
+        if (set_preset) set_preset(b, AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION);
+        AAudioStreamBuilder_setChannelCount(b, convert ? 1 : ss_.channels);
+        AAudioStreamBuilder_setFormat(b, convert ? AAUDIO_FORMAT_PCM_I16 : aaudio_format(ss_.format));
         AAudioStreamBuilder_setSharingMode(b, AAUDIO_SHARING_MODE_SHARED);
         // Small bursts: the guest's HAL keeps only ~21 ms queued, and a
         // pull bigger than that underruns it every time
@@ -94,9 +110,14 @@ private:
             if (r != AAUDIO_OK) AAudioStream_close(s);
         }
         if (r != AAUDIO_OK) {
+            if (set_preset) {
+                log_("Host voice capture unavailable, retrying default preset");
+                return open_stream(false);
+            }
             log_(std::string("AAudio ") + (input_ ? "input" : "output") + ": " + AAudio_convertResultToText(r));
             return false;
         }
+        if (set_preset) log_("Host voice communication capture started");
         std::lock_guard<std::mutex> lock(stream_mu_);
         stream_ = s;
         return true;
@@ -136,9 +157,12 @@ std::unique_ptr<Device> AAudioBackend::open_output(const SampleSpec& ss, Pull pu
 }
 
 std::unique_ptr<Device> AAudioBackend::open_input(const SampleSpec& ss, Push push) {
-    if (aaudio_format(ss.format) != AAUDIO_FORMAT_INVALID) {
+    if (aaudio_format(ss.format) != AAUDIO_FORMAT_INVALID || (ss.format == kS32le && ss.channels <= 2)) {
         auto d = std::make_unique<AAudioDevice>(true, ss, nullptr, push, log_);
-        if (d->start()) return d;
+        if (d->start()) {
+            log_(ss.format == kS32le ? "AAudio capture active: PCM16 mono to S32LE" : "AAudio capture active");
+            return d;
+        }
     }
     log_("capturing silence");
     return clock_.open_input(ss, std::move(push));

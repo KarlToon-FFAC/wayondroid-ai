@@ -1,0 +1,9 @@
+on property:sys.boot_completed=1
+    start agentos_console
+
+service agentos_console /system/bin/sh /data/local/tmp/agentos/start.sh
+    class late_start
+    disabled
+    user root
+    group root shell
+    oneshot

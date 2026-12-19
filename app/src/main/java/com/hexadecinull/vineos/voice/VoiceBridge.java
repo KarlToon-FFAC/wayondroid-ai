@@ -1,0 +1,128 @@
+package com.hexadecinull.vineos.voice;
+
+import android.app.*;
+import android.content.*;
+import android.database.ContentObserver;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.*;
+import android.provider.Settings;
+import android.util.Log;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+
+/** Bridges only physical switch transitions into the one active embedded system. */
+public final class VoiceBridge extends ContentProvider implements Application.ActivityLifecycleCallbacks {
+    private static final String KEY = "zte_keypad_slide_on_or_off";
+    private static final String ACTION = "com.zte.sw_keypad_slide";
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private boolean foreground;
+    private int last = -1;
+    private long lastHardwareEvent;
+    private Boolean lastOpen;
+    private Application app;
+    private final Runnable observe = () -> {
+        if (SystemClock.elapsedRealtime() - lastHardwareEvent < 1000) return;
+        int now = position();
+        if (now < 0 || now == last) return;
+        int before = last;
+        last = now;
+        if (before >= 0) forward(now == 1);
+    };
+    private int position() {
+        try { return Settings.Global.getInt(app.getContentResolver(), KEY, -1); }
+        catch (SecurityException blocked) { return -1; }
+    }
+    private void changed() {
+        main.removeCallbacks(observe);
+        main.postDelayed(observe, 100);
+    }
+    static File instanceFiles(Context ctx) {
+        File base = new File(ctx.getFilesDir(), "instances");
+        File[] dirs = base.listFiles(f -> f.isDirectory() && f.getName().matches("[0-9a-f-]{36}"));
+        if (dirs == null || dirs.length != 1) return null;
+        File dir = new File(dirs[0], "rootless/data/data/ai.agentos.console/files");
+        try {
+            if (!dir.getCanonicalFile().equals(dir) || !dir.isDirectory()) return null;
+        } catch (IOException invalid) { return null; }
+        return dir;
+    }
+    static boolean active(Context ctx) {
+        File dir = instanceFiles(ctx);
+        if (dir == null) return false;
+        File state = new File(dir, "voice.active");
+        long age = System.currentTimeMillis() - state.lastModified();
+        return state.isFile() && age >= 0 && age < 5500;
+    }
+    private void forward(boolean open) {
+        if (open && (!foreground || app.getSystemService(KeyguardManager.class).isKeyguardLocked()
+                || !app.getSystemService(PowerManager.class).isInteractive())) return;
+        File dir = instanceFiles(app);
+        if (dir == null) return;
+        File marker = new File(dir, "a11y.enabled");
+        if (open && Math.abs(System.currentTimeMillis()-marker.lastModified()) > 12000) return;
+        try {
+            File temp = File.createTempFile(".side", ".tmp", dir);
+            try {
+                Files.write(temp.toPath(), (open ? "start" : "stop").getBytes(StandardCharsets.US_ASCII));
+                if (!temp.renameTo(new File(dir,"side-switch"))) throw new IOException("switch publish");
+                Log.i("VoiceBridge", open ? "slider start" : "slider stop");
+            } finally { temp.delete(); }
+        } catch (IOException bad) { Log.w("VoiceBridge","Switch delivery failed"); }
+    }
+    @Override public boolean onCreate() {
+        app = (Application)getContext().getApplicationContext();
+        if (app == null) return false;
+        app.registerActivityLifecycleCallbacks(this);
+        last = position();
+        Log.i("VoiceBridge","Slider state available: " + (last >= 0));
+        try {
+            app.getContentResolver().registerContentObserver(Settings.Global.getUriFor(KEY),false,
+                new ContentObserver(main) { @Override public void onChange(boolean self) { changed(); }});
+        } catch (SecurityException ignored) { }
+        BroadcastReceiver receiver = new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                if (!ACTION.equals(intent.getAction()) || !intent.hasExtra("slideOpen")) return;
+                // This receiver is private to the app and Android system. Do not
+                // wait for the OEM setting: some builds store the feature toggle there.
+                if (Build.VERSION.SDK_INT < 33) { changed(); return; }
+                boolean open = intent.getBooleanExtra("slideOpen", false);
+                long time = SystemClock.elapsedRealtime();
+                if (lastOpen != null && lastOpen == open && time - lastHardwareEvent < 350) return;
+                lastHardwareEvent = time;
+                lastOpen = open;
+                last = position();
+                main.removeCallbacks(observe);
+                Log.i("VoiceBridge", "switch=" + open + " foreground=" + foreground);
+                forward(open);
+            }
+        };
+        if (Build.VERSION.SDK_INT >= 33) app.registerReceiver(receiver,new IntentFilter(ACTION),Context.RECEIVER_NOT_EXPORTED);
+        else app.registerReceiver(receiver,new IntentFilter(ACTION));
+        return true;
+    }
+    @Override public void onActivityResumed(Activity a) {
+        if (!a.getClass().getName().equals("com.hexadecinull.vineos.MainActivity")) return;
+        last = position();
+        foreground = true;
+        MicrophoneSession.end(app);
+    }
+    @Override public void onActivityPaused(Activity a) {
+        if (!a.getClass().getName().equals("com.hexadecinull.vineos.MainActivity")) return;
+        foreground = false;
+        if (active(app)) {
+            try { MicrophoneSession.arm(app); } catch (IllegalStateException | SecurityException ignored) { }
+        }
+    }
+    @Override public void onActivityCreated(Activity a, Bundle b) {}
+    @Override public void onActivityStarted(Activity a) {}
+    @Override public void onActivityStopped(Activity a) {}
+    @Override public void onActivitySaveInstanceState(Activity a, Bundle b) {}
+    @Override public void onActivityDestroyed(Activity a) {}
+    @Override public Cursor query(Uri u,String[] p,String s,String[] a,String o) { return null; }
+    @Override public String getType(Uri u) { return null; }
+    @Override public Uri insert(Uri u,ContentValues v) { return null; }
+    @Override public int delete(Uri u,String s,String[] a) { return 0; }
+    @Override public int update(Uri u,ContentValues v,String s,String[] a) { return 0; }
+}
