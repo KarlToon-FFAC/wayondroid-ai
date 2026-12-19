@@ -40,7 +40,11 @@ public final class VoiceBridge extends ContentProvider implements Application.Ac
         main.postDelayed(observe, 100);
     }
     static File instanceFiles(Context ctx) {
-        File base = new File(ctx.getFilesDir(), "instances");
+        // Android may expose the app's own storage through /data/data or /data/user/0.
+        // Resolve that trusted prefix first. Never follow links below it.
+        File base;
+        try { base = new File(ctx.getFilesDir().getCanonicalFile(), "instances"); }
+        catch (IOException invalid) { return null; }
         File[] dirs = base.listFiles(f -> f.isDirectory() && f.getName().matches("[0-9a-f-]{36}"));
         if (dirs == null || dirs.length != 1) return null;
         File dir = new File(dirs[0], "rootless/data/data/ai.agentos.console/files");
@@ -60,7 +64,7 @@ public final class VoiceBridge extends ContentProvider implements Application.Ac
         try {
             if (!Files.isRegularFile(marker.toPath(), LinkOption.NOFOLLOW_LINKS)) return false;
             long age = now - Files.getLastModifiedTime(marker.toPath(), LinkOption.NOFOLLOW_LINKS).toMillis();
-            return age >= 0 && age < 5500;
+            return age >= -1000 && age < 5500;
         } catch (IOException unavailable) {
             return false;
         }
@@ -87,20 +91,47 @@ public final class VoiceBridge extends ContentProvider implements Application.Ac
      * Returns true when the request was published to the one active embedded system.
      */
     public static boolean toggleVoice(Context ctx) {
+        return publishShortcut(ctx, "toggle") == null;
+    }
+
+    // The guest also rejects commands older than 2.5 s. Do not enqueue a
+    // command for a stopped instance or wait for a future boot to deliver it.
+    private static String publishShortcut(Context ctx, String value) {
         File dir = instanceFiles(ctx);
-        if (dir == null) return false;
+        if (dir == null) return "未找到唯一的内嵌系统控制台目录";
+        File marker = new File(dir, "a11y.enabled");
+        long age = System.currentTimeMillis() - marker.lastModified();
+        if (!marker.isFile() || Files.isSymbolicLink(marker.toPath()) || age < -1000 || age > 12000)
+            return "AgentOS 无障碍服务未就绪，请检查内嵌系统";
+        File temp = null;
         try {
-            File temp = File.createTempFile(".side", ".tmp", dir);
-            try {
-                Files.write(temp.toPath(), "toggle".getBytes(StandardCharsets.US_ASCII));
-                if (!temp.renameTo(new File(dir, "side-switch"))) throw new IOException("switch publish");
-                Log.i("VoiceBridge", "dual volume toggle");
-                return true;
-            } finally { temp.delete(); }
+            temp = File.createTempFile("voice-", ".tmp", dir);
+            try (FileOutputStream stream = new FileOutputStream(temp)) {
+                stream.write(value.getBytes(StandardCharsets.US_ASCII));
+            }
+            if (!temp.renameTo(new File(dir, "side-switch"))) return "语音请求发布失败";
+            return null;
         } catch (IOException bad) {
-            Log.w("VoiceBridge", "Switch delivery failed");
-            return false;
+            return "语音请求写入失败";
+        } finally {
+            if (temp != null) temp.delete();
         }
+    }
+
+    private static final java.util.concurrent.Executor shortcutWorker =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> new Thread(r, "AgentOS-volume"));
+
+    public static void requestVoiceToggle(Context ctx) {
+        Context appContext = ctx.getApplicationContext();
+        shortcutWorker.execute(() -> {
+            String error;
+            try { error = publishShortcut(appContext, "toggle"); }
+            catch (RuntimeException ex) { error = "无法访问内嵌系统语音通道"; }
+            if (error == null) return;
+            final String message = error;
+            new Handler(Looper.getMainLooper()).post(() ->
+                    android.widget.Toast.makeText(appContext, message, android.widget.Toast.LENGTH_SHORT).show());
+        });
     }
     @Override public boolean onCreate() {
         app = (Application)getContext().getApplicationContext();

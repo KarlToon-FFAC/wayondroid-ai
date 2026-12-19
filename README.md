@@ -81,6 +81,11 @@ Needs the Android SDK and NDK. Gradle builds tawcroot and binderd
 renderer, the guest's gfxstream Vulkan driver, `vine_kumquat`) are prebuilt by
 `scripts/gpu/build-gpu.sh` into `app/src/main/jniLibs/`.
 
+The AgentOS P0 GitHub Actions workflow builds GfxStream on every push that
+triggers the workflow and on manual runs. Both Voice and Debug host APKs
+must include the arm64 GPU libraries before publication. GPU acceleration
+remains an experimental per-instance option.
+
 Host tests: `tawcroot/test.sh --host` for the runtime and the scripts in
 `app/src/main/cpp/tests/native/` (`run_rootless_tests.sh`,
 `run_wayland_tests.sh`, `run_display_tests.sh`, `run_pulse_tests.sh`) for the

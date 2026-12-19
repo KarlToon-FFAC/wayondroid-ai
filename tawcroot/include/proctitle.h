@@ -47,6 +47,9 @@ void tawcroot_proctitle_stash(int argc, char **argv);
 void tawcroot_proctitle_apply(const char *exec_path,
                               int argc, const char *const *argv);
 
+/* Share the writable cmdline with Android's zygote before entering it. */
+void tawcroot_proctitle_bind_zygote(int argc, char **argv);
+
 #ifdef __cplusplus
 }
 #endif

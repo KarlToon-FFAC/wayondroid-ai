@@ -37,6 +37,28 @@ static long raw_getppid(void) { return syscall(SYS_getppid); }
 static volatile sig_atomic_t got_usr1;
 static void on_usr1(int sig) { (void)sig; got_usr1 = 1; }
 
+/* GC workers wait with every signal except the wakeup blocked. The
+ * signal return itself needs the runtime's reserved trap signal. */
+static int child_suspend(void)
+{
+	struct sigaction sa = { .sa_handler = on_usr1 };
+	sigset_t one, wait_mask, restored;
+	sigemptyset(&one);
+	sigaddset(&one, SIGUSR1);
+	sigfillset(&wait_mask);
+	sigdelset(&wait_mask, SIGUSR1);
+	if (sigaction(SIGUSR1, &sa, NULL) || sigprocmask(SIG_BLOCK, &one, NULL)) return 1;
+	for (int i = 0; i < 16; ++i) {
+		got_usr1 = 0;
+		if (raise(SIGUSR1)) return 2;
+		if (sigsuspend(&wait_mask) != -1 || errno != EINTR || !got_usr1) return 3;
+		if (sigprocmask(SIG_BLOCK, NULL, &restored) ||
+		    sigismember(&restored, SIGUSR1) != 1 || sigismember(&restored, SIGSYS) != 0)
+			return 4;
+	}
+	return 0;
+}
+
 /* Fork, run `fn` in the child and return its exit status (-1 on error). */
 static int in_child(int (*fn)(void))
 {
@@ -249,6 +271,8 @@ int main(int argc, char **argv)
 	pid_t orphan = wait(&status);
 	if (orphan <= 0 || orphan == c) return 14;
 	if (!WIFEXITED(status) || WEXITSTATUS(status) != 7) return 15;
+
+	if (in_child(child_suspend) != 0) return 16;
 
 	/* SIGTERM/SIGKILL with no handler are dropped; SIGUSR1 has one. */
 	struct sigaction sa = { .sa_handler = on_usr1, .sa_flags = SA_RESTART };

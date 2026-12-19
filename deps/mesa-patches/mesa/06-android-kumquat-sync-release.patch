@@ -1,0 +1,76 @@
+From: wayondroid
+Origin: own
+
+Release Android buffers synchronously in the kumquat guest. The app's
+renderer runs with VulkanExternalSync disabled. Mesa's normal Android
+release path needs an exportable semaphore, and trying it first could
+consume the binary waits before an export failure.
+
+Install the replacement on the device dispatch table, before dispatching
+any release work. Wait on the original guest handles once via QueueSubmit
+and report no outstanding native fence only after QueueWaitIdle succeeds.
+
+diff --git a/src/gfxstream/guest/vulkan/gfxstream_vk_device.cpp b/src/gfxstream/guest/vulkan/gfxstream_vk_device.cpp
+--- a/src/gfxstream/guest/vulkan/gfxstream_vk_device.cpp
++++ b/src/gfxstream/guest/vulkan/gfxstream_vk_device.cpp
+@@ -554,6 +554,35 @@
+     vk_free(&dev->vk.alloc, dev->queue_families);
+ }
+
++#ifdef GFXSTREAM_VK_ANDROID_SYNC_RELEASE
++static VKAPI_ATTR VkResult VKAPI_CALL gfxstream_android_sync_release(
++    VkQueue _queue, uint32_t waitSemaphoreCount, const VkSemaphore* pWaitSemaphores,
++    VkImage /* image */, int* pNativeFenceFd) {
++    if (waitSemaphoreCount) {
++        VK_FROM_HANDLE(gfxstream_vk_queue, queue, _queue);
++        const auto& dispatch = queue->vk.base.device->dispatch_table;
++
++        // An empty submission consumes every binary wait, even without an
++        // exportable sync fd. Never retry the waits after submitting them.
++        std::vector<VkPipelineStageFlags> stages(waitSemaphoreCount,
++                                                 VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
++        VkSubmitInfo submit = {};
++        submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
++        submit.waitSemaphoreCount = waitSemaphoreCount;
++        submit.pWaitSemaphores = pWaitSemaphores;
++        submit.pWaitDstStageMask = stages.data();
++        VkResult result = dispatch.QueueSubmit(_queue, 1, &submit, VK_NULL_HANDLE);
++        if (result != VK_SUCCESS) return result;
++
++        result = dispatch.QueueWaitIdle(_queue);
++        if (result != VK_SUCCESS) return result;
++    }
++
++    if (pNativeFenceFd) *pNativeFenceFd = -1;
++    return VK_SUCCESS;
++}
++#endif
++
+ VkResult gfxstream_vk_CreateDevice(VkPhysicalDevice physicalDevice,
+                                    const VkDeviceCreateInfo* pCreateInfo,
+                                    const VkAllocationCallbacks* pAllocator, VkDevice* pDevice) {
+@@ -634,6 +663,9 @@
+ #if !DETECT_OS_FUCHSIA
+         vk_device_dispatch_table_from_entrypoints(&dispatch_table, &wsi_device_entrypoints, false);
+ #endif
++#ifdef GFXSTREAM_VK_ANDROID_SYNC_RELEASE
++        dispatch_table.QueueSignalReleaseImageANDROID = gfxstream_android_sync_release;
++#endif
+
+         result = vk_device_init(&gfxstream_device->vk, &gfxstream_physicalDevice->vk,
+                                 &dispatch_table, pCreateInfo, pMesaAllocator);
+diff --git a/src/gfxstream/guest/vulkan/meson.build b/src/gfxstream/guest/vulkan/meson.build
+--- a/src/gfxstream/guest/vulkan/meson.build
++++ b/src/gfxstream/guest/vulkan/meson.build
+@@ -18,6 +18,11 @@
+    gfxstream_vk_wsi_args += '-DGFXSTREAM_VK_WAYLAND'
+ endif
+
++if with_platform_android and with_virtgpu_kumquat
++   # The Wayondroid kumquat renderer disables VulkanExternalSync.
++   gfxstream_vk_wsi_args += '-DGFXSTREAM_VK_ANDROID_SYNC_RELEASE'
++endif
++
+ gfxstream_deps = [dep_libdrm, idep_vulkan_wsi_headers,
+                   idep_vulkan_lite_runtime, idep_vulkan_util_headers,
+                   idep_vulkan_wsi, dep_valgrind]

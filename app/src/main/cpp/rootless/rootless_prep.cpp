@@ -478,6 +478,22 @@ bool prepare_rootfs(const Layout& l, const PrepOptions& o, std::string* error) {
         !drop_vendor_hals(R, {"android.hardware.media.omx"}, error))
         return false;
     if (!copy_mode(o.lib_dir + "/libvine_lmkd.so", R + "/system/bin/vine_lmkd", 0755, error)) return false;
+    // A flattened Waydroid image can boot without a generated linker
+    // configuration. In that case installd's dex2oat64 cannot load
+    // libartpalette and libstatssocket. Limit the search path to this
+    // service and its children. Preserve any path supplied by the ROM.
+    const std::string installd_rc = R + "/system/etc/init/installd.rc";
+    if (!is_regular_file(R + "/linkerconfig/ld.config.txt") &&
+        is_regular_file(R + "/system/apex/com.android.art/bin/dex2oat64") &&
+        is_regular_file(R + "/system/apex/com.android.art/lib64/libartpalette.so") &&
+        is_regular_file(R + "/system/apex/com.android.os.statsd/lib64/libstatssocket.so")) {
+        if (const auto text = read_file(installd_rc); text && text->find("LD_LIBRARY_PATH") == std::string::npos) {
+            const auto edited = with_service_option(*text, "installd",
+                "setenv LD_LIBRARY_PATH /apex/com.android.art/lib64:/apex/com.android.i18n/lib64:"
+                "/apex/com.android.runtime/lib64:/apex/com.android.os.statsd/lib64:/system/lib64");
+            if (edited != *text && !write_mode(installd_rc, edited, 0644, error)) return false;
+        }
+    }
     // vold mounts emulated storage only through FUSE: the shim fakes that
     // part over the binds vine-rootless.rc makes
     const std::string vold_rc = R + "/system/etc/init/vold.rc";

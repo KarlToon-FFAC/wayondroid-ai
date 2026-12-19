@@ -9,7 +9,7 @@
  *     disposition lives in a shadow buffer; reads/writes of SIGSYS
  *     hit the shadow and never the kernel. The real kernel disposition
  *     stays our SIGSYS handler.
- *   - `rt_sigprocmask`: SIGSYS is reserved and cannot be blocked.
+ *   - `rt_sigprocmask`, `rt_sigsuspend`: SIGSYS is reserved and cannot be blocked.
  *     Strip it from requested masks and report the actual kernel mask.
  *     No per-thread shadow or thread-exit bookkeeping is needed.
  *   - `sigaltstack`: native; loader auxv advertises the stack budget.
@@ -165,6 +165,22 @@ static long handle_get_robust_list(const tawcroot_syscall_args *args, ucontext_t
 	if (tawc_copy_to_guest((void *)args->c, &size, sizeof size) < 0 ||
 	    tawc_copy_to_guest((void *)args->b, &head, sizeof head) < 0) return TAWC_EFAULT;
 	return 0;
+}
+
+/* A suspend/resume handshake (e.g. a runtime stopping its worker
+ * threads for GC) can temporarily block every signal except the wakeup.
+ * Linux delivers the wake handler with that temporary mask. Its trapped
+ * rt_sigreturn would then run with SIGSYS blocked, killing the process.
+ * Keep the kernel's atomic mask-and-wait semantics, including EINTR. */
+static long handle_rt_sigsuspend(const tawcroot_syscall_args *args, ucontext_t *uc)
+{
+	(void)uc;
+	uint64_t mask;
+	if (args->b != sizeof mask) return TAWC_EINVAL;
+	long err = tawc_copy_from_guest(&mask, sizeof mask, (const void *)(uintptr_t)args->a);
+	if (err < 0) return err;
+	mask &= ~SIGSYS_BIT;
+	return TAWC_RAW(TAWC_SYS_rt_sigsuspend, (long)&mask, sizeof mask, 0, 0, 0, 0);
 }
 
 static long handle_rt_sigaction(const tawcroot_syscall_args *args,
@@ -417,6 +433,7 @@ void tawcroot_control_register(void)
 		tawcroot_dispatch_install(new_mount_api[i], tawcroot_deny_enosys);
 	tawcroot_dispatch_install(TAWC_SYS_seccomp,         handle_seccomp);
 	tawcroot_dispatch_install(TAWC_SYS_prctl,           handle_prctl);
+	tawcroot_dispatch_install(TAWC_SYS_rt_sigsuspend,  handle_rt_sigsuspend);
 	tawcroot_dispatch_install(TAWC_SYS_rt_sigaction,    handle_rt_sigaction);
 	tawcroot_dispatch_install(TAWC_SYS_rt_sigprocmask,  handle_rt_sigprocmask);
 	/* Keep sigaltstack native: callers may unmap their stack before

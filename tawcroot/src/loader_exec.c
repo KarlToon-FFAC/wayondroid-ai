@@ -470,6 +470,7 @@ void tawcroot_loader_exec(const struct tawc_loader_exec_args *args)
 	 * region, which is where eff_argv/guest_path point on the
 	 * top-level prod entry. */
 	tawcroot_proctitle_apply(args->guest_path, eff_argc, eff_argv);
+	tawcroot_proctitle_bind_zygote(eff_argc, (char **)(so.sp + sizeof(uint64_t)));
 	tawcroot_stats_guest_entering();
 	tawcroot_guest_start_stack = so.sp;
 	tawc_loader_jump(so.sp, entry);

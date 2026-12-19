@@ -9,6 +9,7 @@
  * second fd of a handle keeps the ColorBuffer alive; vine_kumquat frees
  * it when every process has closed its copy. */
 #include "gralloc_gpu.h"
+#include "gralloc_yuv.h"
 
 #include <errno.h>
 #include <pthread.h>
@@ -52,8 +53,6 @@
 #define VIRGL_R16G16B16A16_FLOAT 94
 #define VIRGL_R10G10B10A2 8
 #define VIRGL_R8G8B8X8 134
-#define VIRGL_YV12 163
-#define VIRGL_NV12 166
 #define BIND_RENDER_TARGET (1 << 1)
 #define BIND_SAMPLER_VIEW (1 << 3)
 #define BIND_LINEAR (1 << 22)
@@ -82,12 +81,12 @@ typedef struct {
     uint32_t externalMetadataOffset;
     uint32_t stride; /* pixels */
     uint32_t lockState; /* here: the usage of the current lock */
-    uint32_t pad2;
+    uint32_t yuvFormat; /* original CPU format, in the trailing padding */
 } cb_handle;
 _Static_assert(sizeof(cb_handle) == 88, "cb_handle_t is 88 bytes");
 
 struct format_info {
-    uint32_t virgl, drm, bpp; /* bpp in bytes; 0 for planar YUV */
+    uint32_t virgl, drm, bpp;
 };
 
 static int format_info(int format, struct format_info* out) {
@@ -99,8 +98,6 @@ static int format_info(int format, struct format_info* out) {
     case FMT_RGBA_FP16: *out = (struct format_info){VIRGL_R16G16B16A16_FLOAT, FOURCC('A', 'B', '4', 'H'), 8}; return 0;
     case FMT_RGBA_1010102: *out = (struct format_info){VIRGL_R10G10B10A2, FOURCC('A', 'B', '3', '0'), 4}; return 0;
     case FMT_R_8: *out = (struct format_info){VIRGL_R8, FOURCC('R', '8', ' ', ' '), 1}; return 0;
-    case FMT_YV12: *out = (struct format_info){VIRGL_YV12, FOURCC('Y', 'V', '1', '2'), 0}; return 0;
-    case FMT_YCBCR_420_888: *out = (struct format_info){VIRGL_NV12, FOURCC('N', 'V', '1', '2'), 0}; return 0;
     case FMT_BLOB: *out = (struct format_info){VIRGL_R8, 0, 1}; return 0;
     }
     return -1;
@@ -170,26 +167,51 @@ static cb_handle* from(const void* h) {
 static uint32_t width_of(const cb_handle* cb) { return (uint32_t)cb->mmapedOffset; }
 static uint32_t height_of(const cb_handle* cb) { return (uint32_t)(cb->mmapedOffset >> 32); }
 
+static int layout_of(const cb_handle* cb, struct vine_yuv_layout* layout) {
+    if (cb->yuvFormat != FMT_YV12 && cb->yuvFormat != FMT_YCBCR_420_888) return -EINVAL;
+    int r = vine_yuv_layout_init(width_of(cb), height_of(cb), cb->yuvFormat == FMT_YV12,
+                                 cb->usage & USAGE_GPU_ANY, layout);
+    if (r || layout->size != cb->bufferSize || layout->y_stride != cb->stride) return -EINVAL;
+    return 0;
+}
+
 int vine_gpu_alloc(int w, int h, int format, int usage, const void** handle, int* stride) {
-    if (w <= 0 || h <= 0) return -EINVAL;
+    if (w <= 0 || h <= 0 || !handle || !stride) return -EINVAL;
     if (format == FMT_IMPLEMENTATION_DEFINED) format = FMT_RGBA_8888;
     if (format == FMT_RGB_888) format = FMT_RGBX_8888;
+    int yuv = (format == FMT_YV12 || format == FMT_YCBCR_420_888) ? format : 0;
+    /* GoldfishGralloc reads format/drmformat directly from cb_handle.
+     * A YUV ColorBuffer can abort the entire host renderer, so expose
+     * only the converted RGBA texture to Vulkan. Keep raw CPU-only
+     * YUV in a linear resource, just like Codec2's BLOBs. */
+    if (yuv) format = (usage & USAGE_GPU_ANY) ? FMT_RGBA_8888 : FMT_BLOB;
     struct format_info fi;
     if (format_info(format, &fi)) return -EINVAL;
     uint32_t s, size, target = PIPE_TEXTURE_2D, bind = BIND_RENDER_TARGET | BIND_SAMPLER_VIEW, width = w, height = h;
-    if (format == FMT_BLOB) {
+    if (yuv) {
+        struct vine_yuv_layout layout;
+        int r = vine_yuv_layout_init(w, h, yuv == FMT_YV12, usage & USAGE_GPU_ANY, &layout);
+        if (r) return r;
+        s = layout.y_stride;
+        size = layout.size;
+        if (!layout.y_offset) {
+            target = PIPE_BUFFER;
+            bind = BIND_LINEAR;
+            width = size;
+            height = 1;
+        }
+    } else if (format == FMT_BLOB) {
+        if ((uint64_t)w * h > UINT32_MAX - 4095u) return -EOVERFLOW;
         target = PIPE_BUFFER;
         bind = BIND_LINEAR;
         s = w;
-        size = w * h;
-        width = w * h;
+        size = (uint32_t)w * h;
+        width = size;
         height = 1;
-    } else if (!fi.bpp) {
-        s = (w + 15) & ~15u;
-        size = s * h + 2 * (((s / 2 + 15) & ~15u) * ((h + 1) / 2));
     } else {
         /* gfxstream transfers ColorBuffers tightly packed, whatever
          * stride the request names */
+        if ((uint64_t)w * h > (UINT32_MAX - 4095u) / fi.bpp) return -EOVERFLOW;
         s = w;
         size = s * h * fi.bpp;
     }
@@ -216,6 +238,7 @@ int vine_gpu_alloc(int w, int h, int format, int usage, const void** handle, int
     cb->magic = CB_MAGIC;
     cb->hostHandle = id;
     cb->format = format;
+    cb->yuvFormat = yuv;
     cb->drmformat = fi.drm;
     cb->mmapedSize = size;
     cb->bufferSize = size;
@@ -265,58 +288,55 @@ static int transfer(cb_handle* cb, int to_host) {
         return request(req, NULL, NULL);
     }
     struct format_info fi;
-    format_info(cb->format, &fi);
+    if (format_info(cb->format, &fi)) return -EINVAL;
     uint32_t req[12] = {2, cb->hostHandle, (uint32_t)to_host, 0, 0, width_of(cb), height_of(cb),
-                        fi.bpp ? cb->stride * fi.bpp : cb->stride};
+                        width_of(cb) * fi.bpp};
     return request(req, NULL, NULL);
 }
 
 int vine_gpu_lock(const void* handle, int usage, void** vaddr) {
     cb_handle* cb = from(handle);
-    if (!cb) return -EINVAL;
+    if (!cb || !vaddr) return -EINVAL;
+    struct vine_yuv_layout layout = {0};
+    if (cb->yuvFormat && layout_of(cb, &layout)) return -EINVAL;
     if (!cb->bufferPtr64) {
         void* p = mmap(NULL, cb->bufferSize, PROT_READ | PROT_WRITE, MAP_SHARED, cb->bufferFd, 0);
         if (p == MAP_FAILED) return -errno;
         cb->bufferPtr64 = (uintptr_t)p;
     }
-    /* The host may hold newer pixels than the shared copy */
-    if ((usage & USAGE_SW_READ_MASK) && transfer(cb, 0)) return -EIO;
+    /* CPU-decoded YUV always lives in the shared planes. A readback
+     * would waste a round trip and cannot reproduce the original YUV. */
+    if (!cb->yuvFormat && (usage & USAGE_SW_READ_MASK) && transfer(cb, 0)) return -EIO;
     cb->lockState = (uint32_t)usage;
-    *vaddr = (void*)(uintptr_t)cb->bufferPtr64;
+    *vaddr = (uint8_t*)(uintptr_t)cb->bufferPtr64 + layout.y_offset;
     return 0;
 }
 
 int vine_gpu_lock_ycbcr(const void* handle, int usage, struct vine_ycbcr* out) {
     cb_handle* cb = from(handle);
-    if (!cb) return -EINVAL;
+    struct vine_yuv_layout layout;
+    if (!cb || !out || layout_of(cb, &layout)) return -EINVAL;
     void* p;
     int r = vine_gpu_lock(handle, usage, &p);
     if (r) return r;
-    uint8_t* y = p;
-    uint32_t h = height_of(cb), s = cb->stride;
-    memset(out, 0, sizeof *out);
-    out->y = y;
-    out->ystride = s;
-    if (cb->format == FMT_YV12) {
-        uint32_t cs = (s / 2 + 15) & ~15u;
-        out->cr = y + s * h;
-        out->cb = y + s * h + cs * ((h + 1) / 2);
-        out->cstride = cs;
-        out->chroma_step = 1;
-    } else {
-        out->cb = y + s * h;
-        out->cr = y + s * h + 1;
-        out->cstride = s;
-        out->chroma_step = 2;
-    }
+    vine_yuv_planes(p, height_of(cb), cb->yuvFormat == FMT_YV12, &layout, out);
     return 0;
 }
 
 int vine_gpu_unlock(const void* handle) {
     cb_handle* cb = from(handle);
     if (!cb) return -EINVAL;
-    int r = 0;
-    if (cb->lockState & USAGE_SW_WRITE_MASK) r = transfer(cb, 1) ? -EIO : 0;
+    int written = cb->lockState & USAGE_SW_WRITE_MASK;
     cb->lockState = 0;
-    return r;
+    if (!written) return 0;
+    if (cb->yuvFormat) {
+        struct vine_yuv_layout layout;
+        if (!cb->bufferPtr64 || layout_of(cb, &layout)) return -EINVAL;
+        if (!layout.y_offset) return 0;
+        uint8_t* rgba = (uint8_t*)(uintptr_t)cb->bufferPtr64;
+        struct vine_ycbcr p;
+        vine_yuv_planes(rgba + layout.y_offset, height_of(cb), cb->yuvFormat == FMT_YV12, &layout, &p);
+        vine_yuv_to_rgba(rgba, width_of(cb), height_of(cb), &p);
+    }
+    return transfer(cb, 1) ? -EIO : 0;
 }

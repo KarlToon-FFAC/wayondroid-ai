@@ -6,11 +6,14 @@
  *   context), waits on the binder fd with epoll, serves:
  *     code 3, oneway, scatter-gather: a PTR buffer holding an fd array
  *       (FDA) — checks the copy and writes to the received fd
- *     code 1, sync: data + BINDER object + FD — writes to the fd, takes
- *       a strong ref and a death notification on the binder, calls it
- *       back (nested, must reach the child's waiting thread), replies
+ *     code 1, sync: data + BINDER object + FD — takes a strong ref and
+ *       a death notification on the binder, calls it back (nested, must
+ *       reach the child's waiting thread), replies
+ *     code 4, oneway: queued during the callback, must arrive in a
+ *       separate read after the reply completion. Writes to code 1's fd
+ *       to let the child exit.
  *   then waits for BR_DEAD_BINDER once the child exits.
- * Child: sends both, answers the nested call, checks the reply and
+ * Child: sends all three, answers the nested call, checks the reply and
  *   what arrived on its pipes.
  *
  * `static_binder_check dead MARKER`: the parent dies while the child
@@ -207,6 +210,9 @@ static int child(void)
 			if (tr.code != 2 || tr.target.ptr != 0xB0 || tr.cookie != 0xB1) FAIL(26);
 			if (tr.data_size != 7 || memcmp((void *)(uintptr_t)tr.data.ptr.buffer, "nested", 7)) FAIL(27);
 			free_buf(&c, tr.data.ptr.buffer);
+			/* Queue unrelated process work before the parent's nested
+			 * call can finish. Only the reply targets its waiting thread. */
+			send_txn(&c, BC_TRANSACTION, 0, 4, TF_ONE_WAY, "queued", 7, NULL, 0, 0);
 			send_txn(&c, BC_REPLY, 0, 0, 0, "nested-ok", 10, NULL, 0, 0);
 			talk(&c, 0, 28);
 			nested = 1;
@@ -475,6 +481,7 @@ int main(int argc, char **argv)
 
 	pid_t pid = fork();
 	if (pid < 0) FAIL(3);
+	alarm(20); /* a lost callback or queued transaction must fail the test */
 	if (pid == 0) _exit(child());
 
 	put32(&c, BC_ENTER_LOOPER);
@@ -522,8 +529,6 @@ int main(int argc, char **argv)
 		memcpy(&fo, data + offs[0], sizeof fo);
 		memcpy(&fdo, data + offs[1], sizeof fdo);
 		if (fo.hdr.type != BINDER_TYPE_HANDLE || fo.handle == 0 || fdo.hdr.type != BINDER_TYPE_FD) FAIL(19);
-		if (write((int)fdo.fd, "hello", 6) != 6) FAIL(35);
-		close((int)fdo.fd);
 		handle = fo.handle;
 		put32(&c, BC_ACQUIRE);
 		put32(&c, handle);
@@ -544,7 +549,27 @@ int main(int argc, char **argv)
 		}
 		free_buf(&c, tr->data.ptr.buffer);
 		send_txn(&c, BC_REPLY, 0, 0, 0, "pong", 5, NULL, 0, 0);
-		talk(&c, 0, 38);
+		talk(&c, 1, 38);
+		/* BC_REPLY queues thread work. Draining it must not turn the
+		 * same read into a looper read, even though the stack is empty.
+		 * Inspect just this batch: next_real() can read a second one. */
+		int completed = 0;
+		while (c.in_pos < c.in_len) {
+			uint32_t rc = next_cmd(&c, NULL, 43);
+			if (rc == BR_NOOP || rc == BR_SPAWN_LOOPER) continue;
+			if (rc != BR_TRANSACTION_COMPLETE || completed) FAIL(43);
+			completed = 1;
+		}
+		if (!completed) FAIL(43);
+		if (next_real(&c, &ts, 44) != BR_TRANSACTION_SEC_CTX || tr->code != 4 ||
+		    !(tr->flags & TF_ONE_WAY) || tr->data_size != 7 ||
+		    memcmp((const void *)(uintptr_t)tr->data.ptr.buffer, "queued", 7)) FAIL(44);
+		free_buf(&c, tr->data.ptr.buffer);
+		talk(&c, 0, 45);
+		/* Keep the child alive through both reads so its death notification
+		 * cannot race the pending process work. */
+		if (write((int)fdo.fd, "hello", 6) != 6) FAIL(35);
+		close((int)fdo.fd);
 		break;
 	}
 

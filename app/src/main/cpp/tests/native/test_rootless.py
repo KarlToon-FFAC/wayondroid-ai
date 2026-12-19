@@ -158,6 +158,13 @@ def build_images(top, inst, audio_hal_class=1):
     with open(os.path.join(sysd, "system/bin/mediaserver"), "wb") as f:
         f.write(elf(1))
     open(os.path.join(sysd, "system/etc/init/mediaserver.rc"), "w").write("service media /system/bin/mediaserver\n    class main\n")
+    open(os.path.join(sysd, "system/etc/init/installd.rc"), "w").write(
+        "service installd /system/bin/installd\n    class main\n")
+    for filename in ("com.android.art/bin/dex2oat64", "com.android.art/lib64/libartpalette.so",
+                     "com.android.os.statsd/lib64/libstatssocket.so"):
+        path = os.path.join(sysd, "system/apex", filename)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        open(path, "wb").write(elf(2))
     open(os.path.join(sysd, "system/etc/init/vold.rc"), "w").write(
         "service vold /system/bin/vold \\\n        --blkid_context=u:r:blkid:s0\n    class core\n\non post-fs\n    start vold\n")
     open(os.path.join(sysd, "system/etc/init/init64.rc"), "w").write("service ok /system/bin/init\n    class main\n")
@@ -325,6 +332,10 @@ def main():
     check(os.path.exists(rc_path) and stat.S_IMODE(os.stat(rc_path).st_mode) == 0o644, "rc mode 644")
     check(os.access(os.path.join(R, "vendor/bin/hw/vine_hal_service"), os.X_OK), "hal service installed")
     check(os.access(os.path.join(R, "system/bin/vine_lmkd"), os.X_OK), "lmkd installed")
+    installd = read(os.path.join(R, "system/etc/init/installd.rc"))
+    check("    setenv LD_LIBRARY_PATH /apex/com.android.art/lib64:" in installd and
+          ":/apex/com.android.os.statsd/lib64:/system/lib64\n    class main" in installd,
+          "installd resolves flattened APEX libraries: " + installd)
     vold = read(os.path.join(R, "system/etc/init/vold.rc"))
     check(vold.startswith("service vold /system/bin/vold \\\n        --blkid_context=u:r:blkid:s0\n"
                           "    setenv LD_PRELOAD /system/lib64/libvine_vold_shim.so\n    class core\n"), "vold preloads the FUSE shim: " + vold)
@@ -410,6 +421,8 @@ def main():
     check(ev is not None and "init exited with 3" in ev[3], "init crash reported: " + str(ev))
     check(os.path.exists(marker), "no second extraction")
     check(read(os.path.join(R, "system/etc/init/vold.rc")).count("libvine_vold_shim") == 1, "vold.rc patched once")
+    check(read(os.path.join(R, "system/etc/init/installd.rc")).count("LD_LIBRARY_PATH") == 1,
+          "installd.rc patched once")
     os.unlink(os.path.join(W, "init-crash"))
 
     print("[64-bit audio HAL kept]")

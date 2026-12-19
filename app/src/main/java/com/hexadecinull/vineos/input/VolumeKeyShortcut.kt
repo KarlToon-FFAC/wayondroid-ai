@@ -5,7 +5,6 @@ import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.util.Log
 import android.view.KeyEvent
 import com.hexadecinull.vineos.voice.VoiceBridge
 
@@ -21,10 +20,11 @@ import com.hexadecinull.vineos.voice.VoiceBridge
 class VolumeKeyShortcut(
     context: Context,
     private val detector: VolumeChordDetector = VolumeChordDetector(),
-    private val toggleVoiceMode: () -> Boolean = { VoiceBridge.toggleVoice(context.applicationContext) },
+    private val toggleVoiceMode: (() -> Boolean)? = null,
     private val adjustVolume: ((direction: Int) -> Unit)? = null,
 ) {
-    private val audio = context.applicationContext.getSystemService(AudioManager::class.java)
+    private val app = context.applicationContext
+    private val audio = app.getSystemService(AudioManager::class.java)
     private var snapshot: Map<Int, Int>? = null
     private val handler by lazy { Handler(Looper.getMainLooper()) }
     private val chordWindowElapsed = Runnable {
@@ -49,8 +49,7 @@ class VolumeKeyShortcut(
         apply(decision)
         if (decision.toggle && decision.restoreVolume) restore()
         if (decision.toggle) {
-            val delivered = runCatching { toggleVoiceMode() }.getOrDefault(false)
-            Log.i(TAG, "dual volume chord: voice toggle delivered=$delivered")
+            if (toggleVoiceMode != null) toggleVoiceMode() else VoiceBridge.requestVoiceToggle(app)
         }
         return decision.consume
     }
@@ -103,7 +102,6 @@ class VolumeKeyShortcut(
     }
 
     companion object {
-        private const val TAG = "VolumeKeyShortcut"
         private val STREAMS = intArrayOf(
             AudioManager.STREAM_MUSIC,
             AudioManager.STREAM_RING,

@@ -47,7 +47,7 @@ class VolumeChordDetector(
         val cancelTimer: Boolean = false,
     )
 
-    private class Press(val keyCode: Int, val downTime: Long, val direction: Int) {
+    private class Press(val downTime: Long, val direction: Int) {
         /** The chord window elapsed (or repeats started) and the press is being replayed as volume. */
         var replaying = false
         var replayedSteps = 0
@@ -58,8 +58,6 @@ class VolumeChordDetector(
     private var chordActive = false
     // Volume keys whose DOWN was captured; their repeats and UP stay captured until released.
     private val captured = HashSet<Int>()
-    // Keys that were down when the state was reset (focus loss); ignored until they are released.
-    private val ignoredUntilUp = HashSet<Int>()
 
     val isChordActive: Boolean get() = chordActive
 
@@ -71,10 +69,6 @@ class VolumeChordDetector(
         val isUp = keyCode == volumeUpCode
         val isDown = keyCode == volumeDownCode
         if (!isUp && !isDown) return PASS
-        if (keyCode in ignoredUntilUp) {
-            if (action == ACTION_UP) ignoredUntilUp.remove(keyCode)
-            return PASS
-        }
         return when (action) {
             ACTION_DOWN -> onDown(keyCode, isUp, repeatCount, downTime)
             ACTION_UP -> onUp(keyCode, isUp)
@@ -101,7 +95,7 @@ class VolumeChordDetector(
             return CONSUME
         }
         // A fresh DOWN (a DOWN whose UP was lost is replaced by the new press).
-        val fresh = Press(keyCode, downTime, if (isUp) 1 else -1)
+        val fresh = Press(downTime, if (isUp) 1 else -1)
         setPress(isUp, fresh)
         captured += keyCode
         val other = press(!isUp)
@@ -168,11 +162,12 @@ class VolumeChordDetector(
         var replay = 0
         for (p in listOfNotNull(up, down)) {
             if (!chordActive && !p.replaying && up == null != (down == null)) replay += p.direction
-            ignoredUntilUp += p.keyCode
         }
         up = null
         down = null
         chordActive = false
+        // Uncaptured repeats and UP already pass through. The old UP may go to a
+        // different window, so never require it before accepting a new first DOWN.
         captured.clear()
         return replay
     }

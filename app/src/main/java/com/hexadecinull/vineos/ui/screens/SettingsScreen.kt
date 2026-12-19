@@ -97,7 +97,7 @@ fun SettingsScreen(
                 SwitchSettingsItem(
                     icon = Icons.Outlined.Keyboard,
                     title = "双音量键切换语音模式",
-                    subtitle = "同时按下音量+与音量-快速启动或退出 AgentOS 语音模式",
+                    subtitle = "在前台按住音量+，约 0.2 秒后按音量-，再一起松开。也可反向操作",
                     checked = settings.dualVolumeVoiceShortcut,
                     onCheckedChange = { onSettingsChange(settings.copy(dualVolumeVoiceShortcut = it)) },
                 )

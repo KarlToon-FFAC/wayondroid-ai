@@ -41,7 +41,14 @@
 
 #include <stddef.h>
 
+/* The Android guest also places datagram sockets above this floor so
+ * recvmsg can translate their source ports. Leave space below FD_SETSIZE
+ * for select()-based clients: mdnsd was getting fd 1066 at startup. */
+#if defined(__ANDROID__)
+#define TAWCROOT_RESERVED_FD_BASE 768
+#else
 #define TAWCROOT_RESERVED_FD_BASE 1000
+#endif
 
 /* Cap on simultaneously reserved fds: rootfs, binds, linkstore, socket
  * parents, shm, and one socket per binder-using thread (binder.c). A

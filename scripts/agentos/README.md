@@ -80,7 +80,7 @@ Android 13 包自带的 GmsCore 22.21.16 在本次真机上进入 Google 登录�
 
 ## 桌面操作反馈
 
-轻触悬浮球可选择语音、打字或打开 AgentOS。拖动可自由放置，靠近侧边时收起。在 AgentOS 设置中选择持续对话或按住说话作为默认模式。开启云端实时语音后，长按悬浮球可进入按住说话并开始收音，松开立即静音，继续按住可发送下一段话。首次使用按提示授予权限。宿主双音量键快捷方式由内嵌系统根据当前状态开始或结束语音。
+轻触悬浮球可选择语音、打字或打开 AgentOS。拖动可自由放置，靠近侧边时收起。在 AgentOS 设置中选择持续对话或按住说话作为默认模式。开启云端实时语音后，长按悬浮球可进入按住说话并开始收音，松开立即静音，继续按住可发送下一段话。首次使用按提示授予权限。在 Wayondroid 前台按住一个音量键，约 0.2 秒后按下另一个，再一起松开。内嵌系统根据当前状态开始或结束语音。若系统截获同时按下的组合键，可用这种错开的按法。
 
 在 AgentOS 设置的「语音与播报」中可开启「ChatGPT 云端实时语音」，默认关闭。开启后，语音会话使用内嵌 Codex 的 ChatGPT 登录和 WebRTC 传送音频，并显示云端返回的双方字幕。本地模式使用 Vosk 识别，提交识别后的任务文本。「只朗读回复」和「播报操作和回复」均会开启云端语音回复。关闭播报会立即停止播放，重新开启时跳过旧音频。持续对话在播报时保持收音，用户插话后清空积压的旧播放数据。
 
@@ -101,8 +101,37 @@ LiveFeedback 在文本任务和云端语音执行操作时绘制光边、点击�
 
 ## 实例睡眠与 GPU 实验
 
-要构建带 GPU 库的宿主，在 GitHub Actions 手动运行 AgentOS P0 APK 时勾选 `gpu`，或在 Linux 上先运行 `scripts/gpu/build-gpu.sh` 再打包。普通推送构建不带 GPU 库，覆盖安装会回退到软件渲染。已验证的 Adreno 750 路径使用 Skia Vulkan，启动后可用 `dumpsys gfxinfo com.android.launcher3` 检查 Pipeline，并用 `dumpsys SurfaceFlinger` 确认实际设备。
+GitHub Actions 的 AgentOS P0 APK 在自动推送构建和手动构建时都打包 ARM64 GfxStream。Voice 和 Debug 宿主 APK 任一缺库或库为空都会阻止发布。更新时选择同包名、同签名的宿主 APK，保留实例及原有渲染选项。单独更新内嵌系统的 AgentOS.apk 不会更新宿主 GPU 库。本地 Linux 构建需先运行 `scripts/gpu/build-gpu.sh` 再打包。
+
+已验证的 Adreno 750 路径使用 Skia Vulkan，启动后可用 `dumpsys gfxinfo com.android.launcher3` 检查 Pipeline，并用 `dumpsys SurfaceFlinger` 确认实际设备。
+
+Android + kumquat 构建使用 Mesa 06 同步提交等待信号，GfxStream 04 在图像视图创建时拒绝失效句柄。gralloc 对 CPU 写入的 YV12/NV12 视频保留原始平面，另行上传 RGBA 纹理。遇到 Android 13 的 `BlobCache::clean` 崩溃时，按 [P0C 手册](../../docs/agentos/P0_INSTALL_TEST.md) 核对 `host/hwui_compat.py` 的适用范围与恢复方式。该工具不随宿主更新自动改写镜像。
+
+在仓库根目录执行以下离线检查。设置 `HWUI_ORIGINAL` 为原版 `libhwui.so` 路径后会额外执行实库校验。测量宿主 GPU 图层时使用 `python -B scripts/agentos/host/gpu_frames.py -t <transport-id> --seconds 5`。
+
+```sh
+python3 -B scripts/agentos/host/test_hwui_compat.py
+python3 -B scripts/agentos/host/test_networkstats_compat.py
+python3 -B scripts/agentos/host/gpu_frames.py --self-test
+cc -std=c11 -O2 -Wall -Wextra -Werror scripts/agentos/host/test_gralloc_yuv.c -o /tmp/test_gralloc_yuv
+/tmp/test_gralloc_yuv
+```
 
 在宿主实例卡片点击暂停图标可让内嵌系统睡眠。睡眠会冻结内嵌进程并关闭宿主的后台麦克风通道，AgentOS 的任务和唤醒也会暂停。点击恢复或打开该实例的应用快捷方式，可继续原实例。恢复后核对网络、应用和语音会话状态。
 
-常规构建使用软件渲染基线。GfxStream 加速需要在宿主包中提供对应原生库，并在下次启动实例时生效。缺少库时使用软件渲染。当前 Vulkan 实验配置关闭 `VulkanExternalSync`，用于规避 Adreno 750 驱动的外部同步问题。图形功能与性能以具体机型、驱动和真实 GLES/Vulkan renderer 的测试为准。`host/composer_compat.py` 针对单一已知 HIDL composer 摘要，适合已停止的匹配调试实例，并保留可校验的原始库备份。GPU 的构建和验收步骤见 [P0 安装与真机测试手册](../../docs/agentos/P0_INSTALL_TEST.md)。
+实例启用 GfxStream 后，在下次启动时生效。出现兼容性问题时可关闭加速，使用软件渲染排查。当前 Vulkan 实验配置关闭 `VulkanExternalSync`，用于规避 Adreno 750 驱动的外部同步问题。图形功能与性能以具体机型、驱动和真实 GLES/Vulkan renderer 的测试为准。`host/composer_compat.py` 针对单一已知 HIDL composer 摘要，适合已停止的匹配调试实例，并保留可校验的原始库备份。GPU 的构建和验收步骤见 [P0 安装与真机测试手册](../../docs/agentos/P0_INSTALL_TEST.md)。
+
+### 卸载回归
+
+原实例卸载后出现 `UID_REMOVED`、`NetworkStatsService.deleteKernelTagData` 和 `IBpfMap.forEach` 空指针时，先核对 [真机记录](../../docs/agentos/P0_INSTALL_TEST.md)。工具限定为单一已停止的 Voice 实例，核对 `system/apex/com.android.tethering/javalib/service-connectivity.jar` 原始 SHA-256、五个字段以及产物 SHA-256。它在内嵌系统逐项跳过缺失的统计表，不变更宿主网络权限。
+
+使用 Python 3.11+ 和 JDK 17+。将 [dexlib2 2.5.2](https://repo.maven.apache.org/maven2/org/smali/dexlib2/2.5.2/dexlib2-2.5.2.jar) 和 [Guava 32.0.1-jre](https://repo.maven.apache.org/maven2/com/google/guava/guava/32.0.1-jre/guava-32.0.1-jre.jar) 放在本地，设置 `NETSTATS_CLASSPATH` 为两个 JAR 路径组成的 Java 类路径。Windows 用分号分隔，Linux 用冒号分隔。给 `NETSTATS_ORIGINAL` 指定原版 JAR 路径后，离线测试还会实际重建并检查 DEX 和资源。
+
+```sh
+# 已停止实例。备份位于该实例的 rootless/service-connectivity.original.jar
+python3 -B scripts/agentos/host/networkstats_compat.py -t <transport-id> <instance-uuid>
+# 启动原实例后，用 SDK Build Tools 和临时签名生成无权限、无代码的独立测试包
+python3 -B scripts/agentos/host/test_guest_uninstall.py -t <transport-id> <instance-uuid> --sdk "$ANDROID_HOME" --rounds 3
+```
+
+如需恢复，在实例停止后给第一条命令加 `--restore`。恢复和重复校验无需 Java 依赖。工具不会重新安装用户已卸载的应用。重新导入 ROM 后需重新判断是否适用。运行测试包时会触发正常的系统安装与卸载广播，失败时按输出中的唯一包名核对是否有残留。

@@ -181,6 +181,7 @@ struct thread {
 	bool need_return;           /* first request returns even without work */
 	/* A blocked BINDER_WRITE_READ waiting for work. */
 	bool waiting;
+	bool allow_proc_work;       /* fixed for the lifetime of this read */
 	uint32_t wait_flags;
 	uint64_t wait_read_size;
 	uint64_t wait_write_consumed;
@@ -276,7 +277,7 @@ static bool wait_for_proc_work(const struct thread *t)
 static bool has_work(const struct thread *t)
 {
 	return t->process_todo || t->need_return ||
-	       (wait_for_proc_work(t) && !list_empty(&t->proc->todo));
+	       (t->allow_proc_work && !list_empty(&t->proc->todo));
 }
 
 static void enqueue_thread(struct thread *t, struct work *w, bool deferred)
@@ -1283,7 +1284,7 @@ static bool thread_read(struct thread *th, struct out *o, bool at_start)
 		bool from_proc = false;
 		if (!list_empty(&th->todo)) {
 			e = th->todo.next;
-		} else if (wait_for_proc_work(th) && !list_empty(&p->todo)) {
+		} else if (th->allow_proc_work && !list_empty(&p->todo)) {
 			e = p->todo.next;
 			from_proc = true;
 		} else {
@@ -1338,7 +1339,7 @@ static bool thread_read(struct thread *th, struct out *o, bool at_start)
 		bool idle_waiting = false;
 		for (struct list *t = p->threads.next; t != &p->threads; t = t->next) {
 			struct thread *other = container_of(t, struct thread, entry);
-			if (other != th && other->waiting && wait_for_proc_work(other)) idle_waiting = true;
+			if (other != th && other->waiting && other->allow_proc_work) idle_waiting = true;
 		}
 		if (!idle_waiting) {
 			p->requested_threads++;
@@ -1417,7 +1418,7 @@ static void wake_proc(struct proc *p)
 {
 	for (struct list *e = p->threads.next; e != &p->threads; e = e->next) {
 		struct thread *th = container_of(e, struct thread, entry);
-		if (th->waiting && wait_for_proc_work(th)) {
+		if (th->waiting && th->allow_proc_work) {
 			wake_thread(th);
 			if (list_empty(&p->todo)) break;
 		}
@@ -1793,6 +1794,11 @@ static void on_request(struct thread *th, const int *fds, int nfds)
 		poll_check(p);
 		return;
 	}
+	/* Like binder_thread_read(), decide before waiting or draining todo.
+	 * Consuming BR_TRANSACTION_COMPLETE must not make a looper eligible
+	 * for an unrelated process call while it still holds caller locks.
+	 * Replies and nested calls on the thread queue remain eligible. */
+	th->allow_proc_work = wait_for_proc_work(th);
 	if (has_work(th)) {
 		thread_read(th, &o, rq.flags & BW_F_READ_START);
 		respond(th, &o, 0, consumed);

@@ -296,6 +296,30 @@ class VolumeChordDetectorTest {
     // ---- focus loss ----
 
     @Test
+    fun freshChordAfterFocusLossDoesNotNeedTheMissingRelease() {
+        down(KEYCODE_VOLUME_UP)
+        d.reset()
+        // The release went to a different window. The next DOWN is a new physical press.
+        advance(500)
+        assertTrue(down(KEYCODE_VOLUME_UP).consume)
+        assertTrue(down(KEYCODE_VOLUME_DOWN).toggle)
+    }
+
+    @Test
+    fun losingBothReleasesWhileAwayDoesNotSwallowTheNextChord() {
+        down(KEYCODE_VOLUME_DOWN)
+        down(KEYCODE_VOLUME_UP)
+        d.reset()
+        advance(500)
+        assertFalse(repeat(KEYCODE_VOLUME_DOWN, 1).consume)
+        advance(500)
+        down(KEYCODE_VOLUME_UP)
+        assertTrue(down(KEYCODE_VOLUME_DOWN).toggle)
+        assertEquals(2, toggles)
+        assertEquals(0, replayCalls)
+    }
+
+    @Test
     fun resetClearsHeldState() {
         down(KEYCODE_VOLUME_UP)
         d.reset()

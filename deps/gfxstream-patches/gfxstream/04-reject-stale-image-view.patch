@@ -1,0 +1,47 @@
+From: wayondroid
+Origin: own
+
+A stale guest VkImage in vkCreateImageView must not abort the shared
+renderer. Use the existing nonfatal lookup only for this input. Finish
+decoding the packet, skip driver dispatch on a lookup miss and return
+the decoder's existing missing-resource error with a null output handle.
+Keep the reply size and sequence bookkeeping unchanged.
+
+diff --git a/host/vulkan/cereal/common/goldfish_vk_reserved_marshaling.cpp b/host/vulkan/cereal/common/goldfish_vk_reserved_marshaling.cpp
+--- a/host/vulkan/cereal/common/goldfish_vk_reserved_marshaling.cpp
++++ b/host/vulkan/cereal/common/goldfish_vk_reserved_marshaling.cpp
+@@ -1758,7 +1758,7 @@ void reservedunmarshal_VkImageViewCreateInfo(VulkanStream* vkStream, VkStructureType rootType,
+     uint64_t cgen_var_0;
+     memcpy((uint64_t*)&cgen_var_0, *ptr, 1 * 8);
+     *ptr += 1 * 8;
+-    *(VkImage*)&forUnmarshaling->image = (VkImage)unbox_VkImage((VkImage)(*&cgen_var_0));
++    forUnmarshaling->image = try_unbox_VkImage((VkImage)cgen_var_0);
+     memcpy((VkImageViewType*)&forUnmarshaling->viewType, *ptr, sizeof(VkImageViewType));
+     *ptr += sizeof(VkImageViewType);
+     memcpy((VkFormat*)&forUnmarshaling->format, *ptr, sizeof(VkFormat));
+diff --git a/host/vulkan/vk_decoder.cpp b/host/vulkan/vk_decoder.cpp
+--- a/host/vulkan/vk_decoder.cpp
++++ b/host/vulkan/vk_decoder.cpp
+@@ -3889,7 +3889,7 @@
+                                    (unsigned long long)pView);
+                 }
+                 VkResult vkCreateImageView_VkResult_return = VK_ERROR_OUT_OF_HOST_MEMORY;
+-                if (CC_LIKELY(vk)) {
++                if (CC_LIKELY(vk && pCreateInfo && pCreateInfo->image != VK_NULL_HANDLE)) {
+                     vkCreateImageView_VkResult_return = m_state->on_vkCreateImageView(
+                         &m_pool, snapshotApiCallHandle, device, pCreateInfo, pAllocator, pView);
+                 }
+@@ -3901,7 +3901,12 @@
+                 uint64_t cgen_var_3;
+                 static_assert(8 == sizeof(VkImageView),
+                               "handle map overwrite requires VkImageView to be 8 bytes long");
+-                vkStream->handleMapping()->mapHandles_VkImageView((VkImageView*)pView, 1);
++                if (vkCreateImageView_VkResult_return == VK_SUCCESS) {
++                    vkStream->handleMapping()->mapHandles_VkImageView(pView, 1);
++                } else {
++                    // Discard the output placeholder read from the guest packet.
++                    *pView = VK_NULL_HANDLE;
++                }
+                 vkStream->write((VkImageView*)pView, 8 * 1);
+                 // Begin manual non dispatchable handle create for pView;
+                 vkStream->setHandleMapping(&m_boxedHandleUnwrapMapping);

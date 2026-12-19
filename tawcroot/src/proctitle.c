@@ -71,3 +71,29 @@ void tawcroot_proctitle_apply(const char *exec_path,
 	 * makes the kernel's cmdline read continue into the env region. */
 	g_arg_end[-1] = 0;
 }
+
+/* app_process rewrites its contiguous argv block after fork. A private
+ * copy leaves every child's /proc/self/cmdline reporting zygote. Only
+ * redirect the strings, keeping the vector and env on the guest stack. */
+void tawcroot_proctitle_bind_zygote(int argc, char **argv)
+{
+	static const char app[] = "/system/bin/app_process64";
+	if (!g_arg_start || argc < 2 || !argv || strlen(argv[0]) != sizeof app - 1 ||
+	    memcmp(argv[0], app, sizeof app)) return;
+	int zygote = 0;
+	char *next = g_arg_start;
+	for (int i = 0; i < argc; i++) {
+		size_t n = strlen(argv[i]) + 1;
+		if (n > (size_t)(g_arg_end - next) || memcmp(next, argv[i], n))
+			return; /* truncated title: leave all pointers intact */
+		if (n == sizeof "--zygote" && !memcmp(argv[i], "--zygote", n))
+			zygote = 1;
+		next += n;
+	}
+	if (!zygote) return;
+	next = g_arg_start;
+	for (int i = 0; i < argc; i++) {
+		argv[i] = next;
+		next += strlen(next) + 1;
+	}
+}

@@ -20,6 +20,7 @@ import android.view.KeyEvent;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.widget.Toast;
 
 import org.xmlpull.v1.XmlSerializer;
 
@@ -154,7 +155,7 @@ public final class GuestAccessibilityService extends AccessibilityService {
                     Log.i(TAG, "Volume shortcut: ending active voice session");
                     VoiceSessionService.end(this);
                 } else if (blocked) {
-                    Log.i(TAG, "Volume shortcut: start deferred while permission or approval UI is active");
+                    Toast.makeText(this, "请先处理权限或审批提示，再按双音量键", Toast.LENGTH_SHORT).show();
                 } else {
                     startVoiceFromVolumeShortcut();
                 }
@@ -187,7 +188,9 @@ public final class GuestAccessibilityService extends AccessibilityService {
                     + (!microphoneGranted ? "microphone" : "notification") + " permission");
         }
 
-        if (floating != null) {
+        // A failed foreground service launch needs a visible activity.
+        // The floating shortcut would retry the same background start.
+        if ((!microphoneGranted || !notificationsGranted) && floating != null) {
             floating.openVoiceSession();
             return;
         }
@@ -199,6 +202,7 @@ public final class GuestAccessibilityService extends AccessibilityService {
             startActivity(intent);
         } catch (RuntimeException failure) {
             Log.w(TAG, "Volume shortcut: could not open voice permission UI", failure);
+            Toast.makeText(this, "语音启动失败，请打开 AgentOS 检查权限", Toast.LENGTH_SHORT).show();
         }
     }
 

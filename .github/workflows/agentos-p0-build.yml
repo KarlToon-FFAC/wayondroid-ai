@@ -16,11 +16,6 @@ on:
       - 'gradle.properties'
       - 'gradlew'
   workflow_dispatch:
-    inputs:
-      gpu:
-        description: Bundle experimental arm64 GfxStream libraries
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -33,13 +28,24 @@ jobs:
   build:
     name: Build rootless APKs (voice + debug + AgentOS)
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 90
+    env:
+      GPU_LIBS: gfxstream_backend vine_vk_gfxstream vine_kumquat c++_shared
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Test guest and GPU compatibility helpers
+        run: |
+          set -euo pipefail
+          python3 -B scripts/agentos/host/test_hwui_compat.py
+          python3 -B scripts/agentos/host/test_networkstats_compat.py
+          python3 -B scripts/agentos/host/gpu_frames.py --self-test
+          cc -std=c11 -O2 -Wall -Wextra -Werror scripts/agentos/host/test_gralloc_yuv.c -o "$RUNNER_TEMP/test_gralloc_yuv"
+          "$RUNNER_TEMP/test_gralloc_yuv"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -77,8 +83,7 @@ jobs:
           } >> "$GITHUB_ENV"
           echo "versionCode=$VERSION_CODE versionName=$VERSION_NAME releaseTag=$RELEASE_TAG"
 
-      - name: Build optional Adreno GPU backend
-        if: inputs.gpu
+      - name: Build arm64 GfxStream GPU backend
         run: |
           set -euo pipefail
           sudo apt-get update -qq
@@ -92,10 +97,9 @@ jobs:
           mkdir -p "$sdk/ndk"
           ln -s "$ANDROID_HOME/ndk/27.3.13750724" "$sdk/ndk/android-ndk-r27d"
           ANDROID_HOME="$sdk" bash scripts/gpu/build-gpu.sh
-          for lib in gfxstream_backend vine_vk_gfxstream vine_kumquat c++_shared; do
+          for lib in $GPU_LIBS; do
             test -s "app/src/main/jniLibs/arm64-v8a/lib$lib.so"
           done
-          echo 'GPU_BACKEND=experimental arm64 GfxStream' >> "$GITHUB_ENV"
 
       - name: Decode voice signing keystore
         env:
@@ -203,12 +207,23 @@ jobs:
           test -s dist/AgentOS.apk
           mkdir -p dist
 
-          for candidate in "$voice_apk" "$debug_apk"; do
-            unzip -l "$candidate" > dist/apk-contents.txt
-            for name in vine_runtime vine_helper tawcroot binderd vine_wl; do
-              grep -Fq "lib/arm64-v8a/lib${name}.so" dist/apk-contents.txt || { echo "Missing arm64-v8a native library $name in $candidate"; exit 1; }
-            done
-          done
+          unzip -l "$debug_apk" > dist/apk-contents.txt
+          python3 - "$voice_apk" "$debug_apk" <<'PY'
+          import os
+          import sys
+          from zipfile import ZipFile
+
+          required = "vine_runtime vine_helper tawcroot binderd vine_wl".split()
+          required.extend(os.environ["GPU_LIBS"].split())
+          for candidate in sys.argv[1:]:
+              with ZipFile(candidate) as apk:
+                  sizes = {entry.filename: entry.file_size for entry in apk.infolist()}
+                  for name in required:
+                      path = f"lib/arm64-v8a/lib{name}.so"
+                      if not sizes.get(path):
+                          sys.exit(f"Missing or empty {path} in {candidate}")
+                      print(f"{candidate}: {path} ({sizes[path]} bytes)")
+          PY
 
           apksigner="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
           aapt2="$(find "$ANDROID_HOME/build-tools" -type f -name aapt2 | sort -V | tail -n 1)"
@@ -267,7 +282,7 @@ jobs:
             echo "agentos_vosk_bundled=${AGENTOS_VOSK_BUNDLED:-false}"
             echo "agentos_signing_cert_sha256=$AGENTOS_SIGNING_SHA256"
             echo "variant=voice+debug"
-            echo "gpu_backend=${GPU_BACKEND:-software rendering only}"
+            echo "gpu_backend=experimental arm64 GfxStream"
             echo "guest_rom=not included; import an arm64-only Android 13 .vrom separately"
             echo "workflow_run=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           } > dist/BUILD_INFO.txt
