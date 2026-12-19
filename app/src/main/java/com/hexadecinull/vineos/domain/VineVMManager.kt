@@ -145,6 +145,19 @@ class VineVMManager @Inject constructor(
         val (screenW, screenH) = deviceScreenSize()
         val quality = instance.resolution?.let(GuestResolution::fromName) ?: prefs.guestResolution.first()
         val plan = DisplayPlanner.plan(screenW, screenH, prefs.screenFit.first(), quality)
+        if (isRootless(instance.id) && "arm64-v8a" in hostAbis) {
+            try {
+                val dir = provisioner.instanceDir(instance.id)
+                if (dir.canonicalFile.parentFile == File(context.filesDir, "instances").canonicalFile &&
+                    context.assets.list("")?.contains("agentosd-linux-arm64") == true) {
+                    context.assets.open("agentosd-linux-arm64").use {
+                        BundledDaemon.upgrade(dir.canonicalFile, it)
+                    }
+                }
+            } catch (_: IOException) {
+                android.util.Log.w("VineVMManager", "Keeping installed AgentOS daemon after upgrade failure")
+            }
+        }
         val gpuAvailable = listOf("libvine_kumquat.so", "libgfxstream_backend.so", "libvine_vk_gfxstream.so", "libc++_shared.so")
             .all { File(context.applicationInfo.nativeLibraryDir, it).isFile }
         val reply = engine.request(
@@ -382,6 +395,22 @@ class VineVMManager @Inject constructor(
             allowDowngrade = false,
             launchAgentOsAfterInstall = true,
         )
+
+    suspend fun shareLocation(instanceId: String) {
+        if (!isRootless(instanceId)) return
+        GuestLocation.share(context) { script, action, coordinates, accuracy ->
+            if (statusFlow(instanceId).value != VMStatus.RUNNING) return@share "inactive"
+            val reply = helperFor(instanceId).request(
+                "exec", instanceId, "6000", "/system/bin/sh", "-c", script,
+                "location-bridge", action, coordinates, accuracy, timeoutMs = 8000,
+            )
+            when {
+                reply.ok && reply.payload.startsWith("exit=0\n") && "LOCATION_OK" in reply.payload -> "ok"
+                "LOCATION_OFF" in reply.payload -> "off"
+                else -> "failed"
+            }
+        }
+    }
 
     fun createVolumeSync(instanceId: String, syncScope: CoroutineScope): GuestVolumeSync =
         GuestVolumeSync(context, this, instanceId, syncScope)

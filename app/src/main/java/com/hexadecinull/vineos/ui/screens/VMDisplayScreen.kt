@@ -66,6 +66,9 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.hexadecinull.vineos.data.models.NavButtonsMode
 import com.hexadecinull.vineos.data.models.ScreenFit
 import com.hexadecinull.vineos.data.models.VMStatus
@@ -94,6 +97,14 @@ fun VMDisplayScreen(instanceId: String, onBack: () -> Unit, modifier: Modifier =
     // Floating window (Picture-in-Picture) from the three-finger controls
     val pip = LocalPipRequester.current
     val inPip = pip?.hidesChrome == true
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, instanceId, vm.status, inPip) {
+        if (!inPip && vm.status == VMStatus.RUNNING) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                vm.shareLocation(instanceId)
+            }
+        }
+    }
     var pipPrompt by remember { mutableStateOf<PipPrompt?>(null) }
     var guestBounds by remember { mutableStateOf<Rect?>(null) }
     LaunchedEffect(inPip, vm.guestWidth, vm.guestHeight, guestBounds) {

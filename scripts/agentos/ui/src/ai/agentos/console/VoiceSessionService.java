@@ -711,7 +711,10 @@ public final class VoiceSessionService extends Service implements FloatingVoice.
     }
 
     private void checkVoiceEnd() {
-        if (active && voiceEndInbox.take()) end(this);
+        if (active && voiceEndInbox.take()) {
+            STARTS.cancel();
+            finish("助手已结束本次语音会话", false);
+        }
     }
 
     private String readTaskStatus() {

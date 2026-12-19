@@ -34,7 +34,7 @@ python check_codex.py -t $t
 
 ### 从 P0 预发行版更新语音组件
 
-已有实例可下载同一版的 `AgentOS.apk`、`agentosd-linux-arm64` 和 `SHA256SUMS.txt`，核对两个文件的 SHA-256。应用内更新器只更新 APK。要同步更新语音服务，结束语音会话和运行中的任务，保持唯一的目标实例运行，在仓库根目录执行以下命令。将下载目录填入 `$out`，将 ADB 的 transport_id 填入 `$t`。
+已有实例可下载同一版的 `AgentOS.apk`、`agentosd-linux-arm64` 和 `SHA256SUMS.txt`，核对两个文件的 SHA-256。新版 CI 宿主内置同版的 ARM64 语音服务。应用内更新宿主和控制台后，完整停止再启动一次 Waydroid 实例，宿主会在启动前替换已有的 agentosd 并备份旧文件为 agentosd.previous。仅从休眠恢复不会触发替换。手动部署时，结束语音会话和运行中的任务，保持唯一的目标实例运行，在仓库根目录执行以下命令。将下载目录填入 `$out`，将 ADB 的 transport_id 填入 `$t`。
 
 ~~~powershell
 python scripts/agentos/install_console.py -t $t --daemon "$out/agentosd-linux-arm64" --apk "$out/AgentOS.apk" --no-launch
@@ -151,3 +151,9 @@ python3 -B scripts/agentos/host/test_guest_uninstall.py -t <transport-id> <insta
 ```
 
 如需恢复，在实例停止后给第一条命令加 `--restore`。恢复和重复校验无需 Java 依赖。工具不会重新安装用户已卸载的应用。重新导入 ROM 后需重新判断是否适用。运行测试包时会触发正常的系统安装与卸载广播，失败时按输出中的唯一包名核对是否有残留。
+
+## 手机定位和通话中断排查
+
+在宿主设置中开启「共享手机定位」，允许位置权限。检查手机和内嵌 Android 的定位总开关，给地图应用授予使用期间的位置权限。进入运行中的实例后，仅在前台接收手机定位，退到后台或画中画时取消。桥接通过内嵌系统的 Android 测试位置提供程序转发真实坐标，部分地图会拒绝模拟来源。不会自动开启任一系统的定位总开关，也不向地图应用授予模拟位置权限。
+
+连续语音的录音和播放文件分别限制为 128 和 192 MiB，按两端采样率折算各约 70 分钟，云端也可能提前结束。遇到中断请记录提示和已通话时间，不需要提供语音内容。短暂 ICE 断连可等待底层恢复，不自动建立新的计费会话。

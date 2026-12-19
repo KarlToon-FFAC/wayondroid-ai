@@ -62,10 +62,8 @@ func TestRealtimeFixture(t *testing.T) {
 	defer func() { timing.mu.Lock(); defer timing.mu.Unlock(); t.Log("stage ms", timing.stages) }()
 	sink := &replySink{output: out}
 	sink.enabled.Store(true)
-	err = bridgeRT(ctx, input, sink, chat, loadModels(guestRoot), func(e string) {
-		if e == "connected" {
-			t.Log("connected in", time.Since(started))
-		}
+	err = bridgeRT(ctx, input, sink, chat, loadModels(guestRoot), func() {
+		t.Log("connected in", time.Since(started))
 	})
 	t.Log("non-silent audio packets", out.voiced.Load())
 	if out.voiced.Load() == 0 {

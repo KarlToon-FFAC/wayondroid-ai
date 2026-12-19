@@ -33,6 +33,8 @@ func newRTPeer(
 	ctx context.Context,
 	input io.Reader,
 	output io.Writer,
+	onReady func(),
+	onFailure func(error),
 	onEvent func(string),
 	accepted <-chan struct{},
 ) (offer string, answer func(string) error, closePeer func(), err error) {
@@ -88,40 +90,18 @@ func newRTPeer(
 		closePeer()
 	}()
 
-	var connectedOnce sync.Once
-	var failedOnce sync.Once
-	emit := func(eventType string) {
-		if onEvent != nil && eventType != "" {
-			onEvent(eventType)
-		}
-	}
-	connectionEvent := func(eventType string) {
-		switch eventType {
-		case "connected":
-			connectedOnce.Do(func() { emit(eventType) })
-		case "failed":
-			failedOnce.Do(func() { emit(eventType) })
-		}
-	}
 	mediaReady := make(chan struct{})
 	var mediaOnce sync.Once
 	pc.OnICEConnectionStateChange(func(state webrtc.ICEConnectionState) {
-		switch state {
-		case webrtc.ICEConnectionStateConnected, webrtc.ICEConnectionStateCompleted:
-			recordRTStage(ctx, "ice_connected")
-		case webrtc.ICEConnectionStateDisconnected, webrtc.ICEConnectionStateFailed:
-			if lifecycleCtx.Err() == nil {
-				connectionEvent("failed")
-			}
-		}
+		realtimeICEEvent(lifecycleCtx, state, onFailure)
 	})
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
 		switch state {
 		case webrtc.PeerConnectionStateConnected:
 			mediaOnce.Do(func() { close(mediaReady) })
-		case webrtc.PeerConnectionStateDisconnected, webrtc.PeerConnectionStateFailed:
+		case webrtc.PeerConnectionStateFailed:
 			if lifecycleCtx.Err() == nil {
-				connectionEvent("failed")
+				onFailure(rtNetworkFailed)
 			}
 		}
 	})
@@ -160,23 +140,17 @@ func newRTPeer(
 		var event struct {
 			Type string `json:"type"`
 		}
-		if json.Unmarshal(message.Data, &event) == nil {
-			emit(event.Type)
+		if onEvent != nil && json.Unmarshal(message.Data, &event) == nil {
+			onEvent(event.Type)
 		}
 	})
 
-	var inputOnce sync.Once
-	startInput := func() {
-		inputOnce.Do(func() {
-			go sendPCMU(lifecycleCtx, input, localTrack, connectionEvent)
-		})
-	}
 	pc.OnTrack(func(remoteTrack *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
 		if remoteTrack.Codec().MimeType != webrtc.MimeTypePCMU || remoteTrack.Codec().ClockRate != pcmuClockRate {
-			connectionEvent("failed")
+			onFailure(rtMediaCodec)
 			return
 		}
-		go receivePCMU(lifecycleCtx, remoteTrack, output, connectionEvent)
+		go receivePCMU(lifecycleCtx, remoteTrack, output, onFailure)
 	})
 
 	localOffer, err := pc.CreateOffer(nil)
@@ -223,13 +197,30 @@ func newRTPeer(
 			// Network negotiation may run ahead of the RPC acknowledgement.
 			// Do not signal readiness or read the microphone until both finish.
 			if mediaAccepted(lifecycleCtx, mediaReady, accepted) {
-				connectionEvent("connected")
-				startInput()
+				if onReady != nil {
+					onReady()
+				}
+				sendPCMU(lifecycleCtx, input, localTrack, onFailure)
 			}
 		}()
 		return nil
 	}
 	return offer, answer, closePeer, nil
+}
+
+func realtimeICEEvent(ctx context.Context, state webrtc.ICEConnectionState, onFailure func(error)) {
+	if ctx.Err() != nil {
+		return
+	}
+	switch state {
+	case webrtc.ICEConnectionStateConnected, webrtc.ICEConnectionStateCompleted:
+		recordRTStage(ctx, "ice_connected")
+	case webrtc.ICEConnectionStateDisconnected:
+		// ICE keeps probing the selected pair. Let it recover this call.
+		recordRTStage(ctx, "ice_disconnected")
+	case webrtc.ICEConnectionStateFailed:
+		onFailure(rtNetworkFailed)
+	}
 }
 
 func mediaAccepted(ctx context.Context, connected, accepted <-chan struct{}) bool {
@@ -345,13 +336,13 @@ func activePCMFrame(frame []byte) bool {
 	return false
 }
 
-func sendPCMU(ctx context.Context, input io.Reader, track *webrtc.TrackLocalStaticSample, onFailure func(string)) {
+func sendPCMU(ctx context.Context, input io.Reader, track *webrtc.TrackLocalStaticSample, onFailure func(error)) {
 	var live *livePCM
 	if file, ok := input.(*os.File); ok {
 		trimConnectionSilence(file)
 		pos, err := file.Seek(0, io.SeekCurrent)
 		if err != nil {
-			onFailure("failed")
+			onFailure(rtMediaInputFailed)
 			return
 		}
 		live = &livePCM{file: file, pos: pos}
@@ -359,6 +350,7 @@ func sendPCMU(ctx context.Context, input io.Reader, track *webrtc.TrackLocalStat
 	pcmBytes := make([]byte, inputBytesPerFrame)
 	pcmu := make([]byte, pcmuSamplesPerFrame)
 	nextSend := time.Now()
+	var writeFailureSince time.Time
 	firstPacket, firstVoice := true, true
 	// Read at the send deadline. Reading immediately after sending the
 	// previous packet injects silence when the recorder is still writing.
@@ -372,7 +364,7 @@ func sendPCMU(ctx context.Context, input io.Reader, track *webrtc.TrackLocalStat
 		}
 		if err != nil && err != io.ErrUnexpectedEOF && err != io.EOF {
 			if ctx.Err() == nil {
-				onFailure("failed")
+				onFailure(rtMediaInputFailed)
 			}
 			return
 		}
@@ -390,31 +382,42 @@ func sendPCMU(ctx context.Context, input io.Reader, track *webrtc.TrackLocalStat
 			return
 		}
 		if writeErr := track.WriteSample(media.Sample{Data: pcmu, Duration: audioFrameDuration}); writeErr != nil {
-			if ctx.Err() == nil {
-				onFailure("failed")
+			// A write can fail before ICE notices lost connectivity. Keep
+			// sending on the same peer while ICE probes the selected pair.
+			if writeFailureSince.IsZero() {
+				writeFailureSince = time.Now()
+				recordRTStage(ctx, "rtp_write_interrupted")
 			}
-			return
-		}
-		if firstPacket {
-			recordRTStage(ctx, "first_input_packet")
-			firstPacket = false
-		}
-		if firstVoice && activePCMFrame(pcmBytes) {
-			recordRTStage(ctx, "first_voiced_packet")
-			firstVoice = false
+			if time.Since(writeFailureSince) >= 30*time.Second && ctx.Err() == nil {
+				onFailure(rtNetworkFailed)
+				return
+			}
+		} else {
+			if !writeFailureSince.IsZero() {
+				writeFailureSince = time.Time{}
+				recordRTStage(ctx, "rtp_write_resumed")
+			}
+			if firstPacket {
+				recordRTStage(ctx, "first_input_packet")
+				firstPacket = false
+			}
+			if firstVoice && activePCMFrame(pcmBytes) {
+				recordRTStage(ctx, "first_voiced_packet")
+				firstVoice = false
+			}
 		}
 		nextSend = nextAudioDeadline(nextSend, time.Now())
 	}
 }
 
-func receivePCMU(ctx context.Context, track *webrtc.TrackRemote, output io.Writer, onFailure func(string)) {
+func receivePCMU(ctx context.Context, track *webrtc.TrackRemote, output io.Writer, onFailure func(error)) {
 	previous := int16(0)
 	pcmBytes := make([]byte, pcmuSamplesPerFrame*3*2)
 	for {
 		packet, _, err := track.ReadRTP()
 		if err != nil {
 			if ctx.Err() == nil {
-				onFailure("failed")
+				onFailure(rtMediaOutputFailed)
 			}
 			return
 		}
@@ -442,7 +445,11 @@ func receivePCMU(ctx context.Context, track *webrtc.TrackRemote, output io.Write
 		}
 		if err = writeAll(output, buf); err != nil {
 			if ctx.Err() == nil {
-				onFailure("failed")
+				if errors.Is(err, rtPlaybackLimit) {
+					onFailure(rtPlaybackLimit)
+				} else {
+					onFailure(rtPlaybackIO)
+				}
 			}
 			return
 		}

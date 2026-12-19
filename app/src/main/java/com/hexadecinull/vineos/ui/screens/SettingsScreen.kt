@@ -23,10 +23,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.hexadecinull.vineos.BuildConfig
+import com.hexadecinull.vineos.R
 import com.hexadecinull.vineos.data.models.GuestResolution
 import com.hexadecinull.vineos.data.models.NavButtonsMode
 import com.hexadecinull.vineos.data.models.ScreenFit
@@ -108,6 +110,7 @@ fun SettingsScreen(
                     onClick = onOpenShortcuts,
                 )
                 MicrophonePermissionSettings()
+                GuestLocationSettings()
             }
 
             SettingsSection(title = "应用更新") {
@@ -502,6 +505,51 @@ private fun MicrophonePermissionSettings() {
             Text("Manage permissions")
         }
     }
+}
+
+@Composable
+private fun GuestLocationSettings() {
+    val context = LocalContext.current
+    val preferences = remember(context) { context.getSharedPreferences("guest_location", 0) }
+    val permissions = remember {
+        arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)
+    }
+    fun hasPermission() = permissions.any {
+        context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
+    }
+    var enabled by remember(preferences) {
+        mutableStateOf(preferences.getBoolean("enabled", false) && hasPermission())
+    }
+    fun setSharingEnabled(value: Boolean) {
+        preferences.edit().putBoolean("enabled", value).apply()
+        enabled = value
+    }
+    val requestPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        val granted = hasPermission()
+        setSharingEnabled(granted)
+        if (!granted) {
+            Toast.makeText(context, R.string.guest_location_permission_denied, Toast.LENGTH_LONG).show()
+        }
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (preferences.getBoolean("enabled", false) && !hasPermission()) {
+            setSharingEnabled(false)
+        }
+    }
+
+    SwitchSettingsItem(
+        icon = Icons.Outlined.LocationOn,
+        title = stringResource(R.string.guest_location_title),
+        subtitle = stringResource(R.string.guest_location_description),
+        checked = enabled,
+        onCheckedChange = { checked ->
+            if (checked && !hasPermission()) {
+                requestPermission.launch(permissions)
+            } else {
+                setSharingEnabled(checked)
+            }
+        },
+    )
 }
 
 @Composable

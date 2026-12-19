@@ -197,7 +197,7 @@ func (j *codexJob) completion(err error) (string, string) {
 	switch j.name {
 	case "realtime":
 		if err != nil {
-			return "ERROR", "实时语音连接已断开，请检查网络后重试。"
+			return "ERROR", "实时语音连接已断开。"
 		}
 		return "DONE realtime", ""
 	case "login":

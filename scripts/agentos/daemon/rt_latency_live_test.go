@@ -58,11 +58,9 @@ func TestRealtimeSyntheticLatency(t *testing.T) {
 	connected := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		done <- bridgeRT(ctx, reader, out, &transcript{dir: dir}, loadModels(guestRoot), func(e string) {
-			if e == "connected" {
-				timing.record("peer_connected")
-				close(connected)
-			}
+		done <- bridgeRT(ctx, reader, out, &transcript{dir: dir}, loadModels(guestRoot), func() {
+			timing.record("peer_connected")
+			close(connected)
 		})
 	}()
 	var ends []int64

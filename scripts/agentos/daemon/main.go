@@ -115,7 +115,7 @@ func run(ctx context.Context) error {
 	dispatchVoice := func() {
 		if id := readRTID(consoleDir + "/rt.start"); id != "" && (active == nil || active.cancelRealtime == nil) {
 			if active != nil || len(deferredSteers) > 0 {
-				finishRT(id, "ERROR")
+				finishRT(id, rtBusy)
 			} else {
 				active = startRT(ctx, id, chat, models)
 				publish("RUNNING realtime", "")
@@ -237,7 +237,9 @@ func run(ctx context.Context) error {
 			if !ready {
 				// Never resume microphone streaming across a daemon restart.
 				if id := readRTID(consoleDir + "/rt.start"); id != "" {
-					finishRT(id, "ERROR")
+					finishRT(id, rtDaemonRestarted)
+				} else if id := realtimeID(consoleDir); id != "" {
+					finishRT(id, rtDaemonRestarted)
 				} else {
 					for _, file := range []string{"rt.pcm", "rt.out", "rt.status", "rt.stop", "rt.audio", "rt.caption", "rt.interrupt"} {
 						os.Remove(consoleDir + "/" + file)

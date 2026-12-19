@@ -16,13 +16,66 @@ import (
 type replySink struct {
 	enabled atomic.Bool
 	output  io.Writer
+	limit   int64
+	mu      sync.Mutex
+	written int64
 }
 
 func (s *replySink) Write(data []byte) (int, error) {
 	if !s.enabled.Load() {
 		return len(data), nil
 	}
-	return s.output.Write(data)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.limit > 0 && int64(len(data)) > s.limit-s.written {
+		return 0, rtPlaybackLimit
+	}
+	n, err := s.output.Write(data)
+	s.written += int64(n)
+	return n, err
+}
+
+// 192 MiB covers nearly 70 minutes of 24 kHz mono PCM and bounds disk use
+// even if the server sends data faster than the app can play it.
+const maxRTPlaybackBytes = 192 << 20
+
+// Only fixed local diagnostics are written to rt.status. RPC errors and media
+// errors may include private server or connection details.
+type rtReason string
+
+const (
+	rtStopped              rtReason = "stopped"
+	rtCancelled            rtReason = "cancelled"
+	rtBusy                 rtReason = "busy"
+	rtDaemonRestarted      rtReason = "daemon_restarted"
+	rtAuth                 rtReason = "auth"
+	rtSetupFailed          rtReason = "setup_failed"
+	rtStartupTimeout       rtReason = "startup_timeout"
+	rtCaptureHeartbeatLost rtReason = "capture_heartbeat_lost"
+	rtCaptureIO            rtReason = "capture_io"
+	rtPlaybackIO           rtReason = "playback_io"
+	rtPlaybackLimit        rtReason = "playback_limit"
+	rtNetworkFailed        rtReason = "network_failed"
+	rtMediaInputFailed     rtReason = "media_input_failed"
+	rtMediaOutputFailed    rtReason = "media_output_failed"
+	rtMediaCodec           rtReason = "media_codec"
+	rtRemoteClosed         rtReason = "remote_closed"
+	rtRemoteError          rtReason = "remote_error"
+	rtAppServerExited      rtReason = "app_server_exited"
+)
+
+func (r rtReason) Error() string { return string(r) }
+
+func rtStatus(id string, err error) []byte {
+	var reason rtReason
+	if !errors.As(err, &reason) {
+		reason = rtSetupFailed
+	}
+	state := "ERROR"
+	if reason == rtStopped || reason == rtCancelled {
+		state = "CLOSED"
+	}
+	return []byte(id + " " + state + " " + string(reason) + "\n")
 }
 
 func readRTID(path string) string {
@@ -39,7 +92,7 @@ func readRTID(path string) string {
 	return id
 }
 
-func finishRT(id, state string) {
+func finishRT(id string, err error) {
 	os.Remove(consoleDir + "/rt.audio")
 	os.Remove(consoleDir + "/rt.caption")
 	os.Remove(consoleDir + "/rt.interrupt")
@@ -51,7 +104,7 @@ func finishRT(id, state string) {
 		os.Remove(consoleDir + "/rt.stop")
 	}
 	os.Remove(consoleDir + "/rt.out")
-	_ = writePrivateFile(consoleDir, "rt.status", []byte(id+" "+state+"\n"))
+	_ = writePrivateFile(consoleDir, "rt.status", rtStatus(id, err))
 }
 
 func startRT(parent context.Context, id string, chat *transcript, models modelState) *codexJob {
@@ -60,13 +113,15 @@ func startRT(parent context.Context, id string, chat *transcript, models modelSt
 	go func() {
 		defer cancel()
 		err := serveRT(ctx, id, chat, models)
-		state := "CLOSED"
-		if err != nil && ctx.Err() == nil {
-			state = "ERROR"
-		} else {
+		if readRTID(consoleDir+"/rt.stop") == id {
+			err = rtStopped
+		} else if ctx.Err() != nil {
+			err = rtCancelled
+		}
+		finishRT(id, err)
+		if errors.Is(err, rtStopped) || errors.Is(err, rtCancelled) {
 			err = nil
 		}
-		finishRT(id, state)
 		job.done <- err
 	}()
 	return job
@@ -81,57 +136,58 @@ func serveRT(parent context.Context, id string, chat *transcript, models modelSt
 	timing := &realtimeTiming{startedAt: time.Now()}
 	parent = context.WithValue(parent, realtimeTimingKey{}, timing)
 	timing.record("request_received")
-	defer timing.publish(consoleDir)
+	defer func() {
+		timing.record("session_ended")
+		timing.publish(consoleDir)
+	}()
 	if err := checkTaskAuth(guestRoot + "/codex-home/auth.json"); err != nil {
-		return err
+		return rtAuth
 	}
 	// The service publishes the first heartbeat just after opening its capture descriptor.
 	for i := 0; i < 20 && !freshRT() && readRTID(consoleDir+"/rt.stop") != id; i++ {
 		select {
 		case <-parent.Done():
-			return nil
+			return rtCancelled
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
-	if !freshRT() || readRTID(consoleDir+"/rt.stop") == id {
-		return nil
+	if readRTID(consoleDir+"/rt.stop") == id {
+		return rtStopped
+	}
+	if !freshRT() {
+		return rtCaptureHeartbeatLost
 	}
 	timing.record("capture_ready")
 	in, err := os.OpenFile(consoleDir+"/rt.pcm", os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return err
+		return rtCaptureIO
 	}
 	defer in.Close()
 	if f, e := in.Stat(); e != nil || !f.Mode().IsRegular() {
-		return errors.New("invalid audio source")
+		return rtCaptureIO
 	}
 	if err := writePrivateFile(consoleDir, "rt.status", []byte(id+" CONNECTING\n")); err != nil {
-		return err
+		return rtSetupFailed
 	}
 	os.Remove(consoleDir + "/rt.pcm")
 	os.Remove(consoleDir + "/rt.start")
 	if err := writePrivateFile(consoleDir, "rt.out", nil); err != nil {
-		return err
+		return rtPlaybackIO
 	}
 	out, err := os.OpenFile(consoleDir+"/rt.out", os.O_WRONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return err
+		return rtPlaybackIO
 	}
 	defer out.Close()
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	events := make(chan string, 8)
+	connected := make(chan struct{}, 1)
 	done := make(chan error, 1)
-	destination := &replySink{output: out}
+	destination := &replySink{output: out, limit: maxRTPlaybackBytes}
 	destination.enabled.Store(realtimePlayback(consoleDir))
 	go func() {
-		done <- bridgeRT(ctx, in, destination, chat, models, func(event string) {
-			if event == "connected" || event == "failed" {
-				select {
-				case events <- event:
-				default:
-				}
-			}
+		done <- bridgeRT(ctx, in, destination, chat, models, func() {
+			connected <- struct{}{}
 		})
 	}()
 	ticker := time.NewTicker(100 * time.Millisecond)
@@ -140,36 +196,30 @@ func serveRT(parent context.Context, id string, chat *transcript, models modelSt
 	for {
 		select {
 		case <-ctx.Done():
-			cancel()
 			<-done
-			return nil
+			return rtCancelled
 		case err := <-done:
 			return err
-		case e := <-events:
-			if e == "failed" {
-				cancel()
-				<-done
-				return errors.New("peer failed")
-			}
+		case <-connected:
 			deadline = nil
 			timing.record("peer_connected")
 			_ = writePrivateFile(consoleDir, "rt.status", []byte(id+" READY\n"))
 		case <-deadline:
 			cancel()
 			<-done
-			return errors.New("peer timeout")
+			return rtStartupTimeout
 		case <-ticker.C:
 			timing.publish(consoleDir)
 			destination.enabled.Store(readRTID(consoleDir+"/rt.audio") == id)
-			if !freshRT() || readRTID(consoleDir+"/rt.stop") == id {
+			if readRTID(consoleDir+"/rt.stop") == id {
 				cancel()
 				<-done
-				return nil
+				return rtStopped
 			}
-			if f, err := out.Stat(); err != nil || f.Size() > 32<<20 {
+			if !freshRT() {
 				cancel()
 				<-done
-				return errors.New("output limit")
+				return rtCaptureHeartbeatLost
 			}
 		}
 	}
@@ -180,32 +230,24 @@ type realtimePeer struct {
 	offer    string
 	answer   func(string) error
 	accepted chan struct{}
-	err      error
 }
 
-func bridgeRT(ctx context.Context, in io.Reader, out io.Writer, chat *transcript, models modelState, event func(string)) error {
-	ctx, cancel := context.WithCancel(ctx)
+func bridgeRT(ctx context.Context, in io.Reader, out io.Writer, chat *transcript, models modelState, connected func()) error {
+	ctx, cancel := context.WithCancelCause(ctx)
 	ready := make(chan realtimePeer, 1)
 	peerDone := make(chan struct{})
 	go func() {
 		defer close(peerDone)
 		accepted := make(chan struct{})
 		captions := newRTCaptions(chat.dir, realtimeID(chat.dir))
-		offer, answer, closePeer, err := newRTPeer(ctx, in, out, func(name string) {
-			if name == "connected" || name == "failed" {
-				if event != nil {
-					event(name)
-				}
-				return
-			}
+		offer, answer, closePeer, err := newRTPeer(ctx, in, out, connected, cancel, func(name string) {
 			recordRTBufferEvent(ctx, name)
 			if ctx.Err() == nil {
 				captions.bufferEvent(name)
 			}
 		}, accepted)
 		if err != nil {
-			ready <- realtimePeer{err: fmt.Errorf("peer: %w", err)}
-			cancel()
+			cancel(rtSetupFailed)
 			return
 		}
 		defer closePeer()
@@ -214,23 +256,19 @@ func bridgeRT(ctx context.Context, in io.Reader, out io.Writer, chat *transcript
 		<-ctx.Done()
 	}()
 	defer func() {
-		cancel()
+		cancel(nil)
 		<-peerDone
 	}()
 	err := runRealtimeCodex(ctx, func() (realtimePeer, error) {
 		select {
 		case peer := <-ready:
-			return peer, peer.err
+			return peer, nil
 		case <-ctx.Done():
 			return realtimePeer{}, ctx.Err()
 		}
 	}, chat, models)
-	select {
-	case peer := <-ready:
-		if peer.err != nil {
-			return peer.err
-		}
-	default:
+	if cause := context.Cause(ctx); cause != nil {
+		return cause
 	}
 	return err
 }
@@ -357,8 +395,9 @@ func (timing *realtimeTiming) record(stage string) {
 	switch stage {
 	case "request_received", "capture_ready", "app_server_started", "app_server_initialized",
 		"thread_ready", "local_offer_ready", "remote_start_sent", "remote_ack", "remote_answer_applied",
-		"ice_connected", "peer_connected", "first_input_packet", "first_voiced_packet",
-		"first_user_transcript", "first_assistant_transcript", "first_turn_started":
+		"ice_connected", "ice_disconnected", "peer_connected", "first_input_packet", "first_voiced_packet",
+		"rtp_write_interrupted", "rtp_write_resumed",
+		"first_user_transcript", "first_assistant_transcript", "first_turn_started", "remote_error", "session_ended":
 	default:
 		return
 	}

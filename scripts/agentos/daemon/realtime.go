@@ -89,7 +89,7 @@ func runRealtimeCodex(ctx context.Context, awaitPeer func() (realtimePeer, error
 		return fmt.Errorf("invalid realtime conversation setup")
 	}
 	if err := checkTaskAuth(guestRoot + "/codex-home/auth.json"); err != nil {
-		return err
+		return rtAuth
 	}
 
 	isolated := chat.dir == guestRoot+"/rtcheck" || strings.HasPrefix(chat.dir, guestRoot+"/rtcheck/")
@@ -104,7 +104,7 @@ func runRealtimeCodex(ctx context.Context, awaitPeer func() (realtimePeer, error
 	}
 	rpc, closeServer, err := startSteeringRPC()
 	if err != nil {
-		return fmt.Errorf("start Codex realtime app-server: %w", err)
+		return rtSetupFailed
 	}
 	defer closeServer()
 	recordRTStage(ctx, "app_server_started")
@@ -184,14 +184,15 @@ func runRealtimeCodex(ctx context.Context, awaitPeer func() (realtimePeer, error
 				publishRealtimeWork(chat.dir, workSession, true)
 			}
 		case <-startupDeadline:
-			return fmt.Errorf("Codex did not negotiate the realtime conversation")
+			return rtStartupTimeout
 		case packet, ok := <-rpc.packets:
 			if !ok {
-				return fmt.Errorf("Codex realtime app-server exited")
+				transportClosed = true
+				return rtAppServerExited
 			}
 			if packet.answerTo(realtimeSessionStartID) {
 				if packet.failed() {
-					return fmt.Errorf("Codex rejected the realtime conversation")
+					return rtRemoteError
 				}
 				if !accepted {
 					accepted = true
@@ -238,8 +239,9 @@ func runRealtimeCodex(ctx context.Context, awaitPeer func() (realtimePeer, error
 					responseSDP = note.SDP
 				}
 			case "thread/realtime/error":
+				recordRTStage(ctx, "remote_error")
 				if !answered {
-					return fmt.Errorf("Codex realtime conversation could not start")
+					return rtRemoteError
 				}
 				if !reportedRealtimeError {
 					reportedRealtimeError = true
@@ -247,10 +249,7 @@ func runRealtimeCodex(ctx context.Context, awaitPeer func() (realtimePeer, error
 				}
 			case "thread/realtime/closed":
 				transportClosed = true
-				if !answered {
-					return fmt.Errorf("Codex closed realtime before negotiation completed")
-				}
-				return nil
+				return rtRemoteClosed
 			case "thread/realtime/transcript/delta", "thread/realtime/transcript/done":
 				recordRTTranscript(ctx, note.Role, packet.Method == "thread/realtime/transcript/done", note.Delta != "" || note.Text != "")
 				if isolated && packet.Method == "thread/realtime/transcript/done" && note.Role == "assistant" {

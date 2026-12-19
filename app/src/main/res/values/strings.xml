@@ -1,4 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Wayondroid</string>
+    <string name="guest_location_title">共享手机定位</string>
+    <string name="location_host_off">手机定位未开启。请打开手机定位后重新进入实例。</string>
+    <string name="location_guest_off">请打开内嵌系统设置中的位置信息开关。</string>
+    <string name="location_failed">定位共享未成功，请检查手机定位权限和内嵌系统的定位服务。</string>
+    <string name="guest_location_description">仅在内嵌系统界面位于前台时共享手机位置。地图等应用可能将其标记为模拟位置。</string>
+    <string name="guest_location_permission_denied">请在系统应用权限中允许 Wayondroid 使用位置后重试。</string>
 </resources>

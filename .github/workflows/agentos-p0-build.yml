@@ -44,6 +44,7 @@ jobs:
           python3 -B scripts/agentos/host/test_hwui_compat.py
           python3 -B scripts/agentos/host/test_networkstats_compat.py
           python3 -B scripts/agentos/host/gpu_frames.py --self-test
+          bash scripts/agentos/host/test_location_bridge.sh
           cc -std=c11 -O2 -Wall -Wextra -Werror scripts/agentos/host/test_gralloc_yuv.c -o "$RUNNER_TEMP/test_gralloc_yuv"
           "$RUNNER_TEMP/test_gralloc_yuv"
 
@@ -59,6 +60,8 @@ jobs:
           set -euo pipefail
           classes="$RUNNER_TEMP/agentos-caption-tests"
           mkdir -p "$classes"
+          javac --release 8 -d "$classes" ../../../app/src/main/java/com/hexadecinull/vineos/domain/BundledDaemon.java ../host/BundledDaemonTest.java
+          java -ea -cp "$classes" com.hexadecinull.vineos.domain.BundledDaemonTest "$(mktemp -d)"
           javac --release 8 -encoding UTF-8 -d "$classes" \
             src/ai/agentos/console/RealtimeCaption{Priority,Wire}.java \
             tests/RealtimeCaption{Priority,Wire}Test.java
@@ -80,6 +83,7 @@ jobs:
           target="$GITHUB_WORKSPACE/dist/agentosd-linux-arm64"
           CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -mod=readonly -trimpath -o "$target" .
           readelf -h "$target" | grep -Eq 'Machine: +AArch64'
+          install -Dm644 "$target" "$GITHUB_WORKSPACE/app/src/main/assets/agentosd-linux-arm64"
 
       - name: Prepare existing Android SDK or install command-line tools
         shell: bash
@@ -246,6 +250,11 @@ jobs:
           for candidate in sys.argv[1:]:
               with ZipFile(candidate) as apk:
                   sizes = {entry.filename: entry.file_size for entry in apk.infolist()}
+                  with open("dist/agentosd-linux-arm64", "rb") as daemon:
+                      if apk.read("assets/agentosd-linux-arm64") != daemon.read():
+                          sys.exit("Bundled daemon differs from release")
+                  if not sizes.get("assets/guest-location.sh"):
+                      sys.exit("Missing location bridge")
                   for name in required:
                       path = f"lib/arm64-v8a/lib{name}.so"
                       if not sizes.get(path):
@@ -400,7 +409,7 @@ jobs:
             printf -- '- **VersionCode**: `%s`\n' "$version_code"
             printf -- '- **Commit**: `%s`\n' "$short_commit"
             printf -- '- **Guest AgentOS APK**: `AgentOS.apk` (`ai.agentos.console`, versionCode `%s`, offline Vosk bundled: `%s`, cert SHA-256 `%s`)\n' "$agentos_version_code" "$agentos_vosk_bundled" "$agentos_signing_cert_sha256"
-            printf -- '- **AgentOS daemon** `agentosd-linux-arm64` ships the realtime audio and caption transport. The APK updater does not install it. For an existing instance, deploy both files with `python scripts/agentos/install_console.py -t <transport_id> --daemon agentosd-linux-arm64 --apk AgentOS.apk --no-launch` from this checkout.\n'
+            printf -- '- **AgentOS daemon** is bundled in the host. Update both APKs and fully stop and start the ARM64 Waydroid instance to upgrade an existing daemon.\n'
             if [[ -s dist/AGENTOS_DELTA_SUMMARY.md ]]; then
               cat dist/AGENTOS_DELTA_SUMMARY.md
             fi

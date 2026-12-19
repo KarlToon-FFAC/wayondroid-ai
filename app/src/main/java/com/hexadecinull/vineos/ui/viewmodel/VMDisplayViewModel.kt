@@ -56,6 +56,7 @@ class VMDisplayViewModel @Inject constructor(
     val isActive: Boolean get() = status == VMStatus.BOOTING || status == VMStatus.RUNNING || status == VMStatus.PAUSED
 
     private var instance: VMInstance? = null
+    suspend fun shareLocation(instanceId: String) = vmManager.shareLocation(instanceId)
     private var displayHandle = 0L
     private var surface: Surface? = null
     private val lock = Any()

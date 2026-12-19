@@ -11,6 +11,7 @@ import android.os.SystemClock;
 
 import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
@@ -46,8 +47,9 @@ final class RealtimeAudio {
 
     private static final String PREFERENCES = "realtime_voice";
     private static final int OUTPUT_RATE = 24_000;
-    private static final int MAX_INPUT = 16 * 1024 * 1024;
-    private static final int MAX_OUTPUT = 24 * 1024 * 1024;
+    // About 70 minutes of PCM at 16 kHz input and 24 kHz output respectively.
+    static final int MAX_INPUT = 128 * 1024 * 1024;
+    static final int MAX_OUTPUT = 192 * 1024 * 1024;
     private static final long CONNECT_MS = 30_000;
     private static final long STOP_MS = 2_000;
     private static final long SPEAKER_TAIL_MS = 250;
@@ -90,7 +92,7 @@ final class RealtimeAudio {
     private PlaybackSetting appliedPlayback;
     private FileOutputStream capture;
     private int sentBytes;
-    private boolean inputFailed;
+    private String inputFailure;
     private boolean ready;
     private boolean stopPublished;
     private boolean finished;
@@ -107,6 +109,7 @@ final class RealtimeAudio {
     private long heldReplyLastAudio;
     private boolean acknowledgedBarge;
     private final RealtimeCaptionWire captionWire = new RealtimeCaptionWire(id);
+    private final RealtimeEndReason.StatusWatch statusWatch = new RealtimeEndReason.StatusWatch();
 
     static boolean enabled(Context context) {
         return context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).getBoolean("enabled", false);
@@ -195,10 +198,14 @@ final class RealtimeAudio {
                     !platformEchoCancellation) && !muted && generation == microphoneGeneration) requestLocalBarge();
         }
         synchronized (captureLock) {
-            if (stopped || muted || generation != microphoneGeneration || capture == null || inputFailed) return;
+            if (stopped || muted || generation != microphoneGeneration || capture == null || inputFailure != null) return;
             int bytes = count * 2;
-            if (bytes > captureBytes.length || bytes > MAX_INPUT - sentBytes) {
-                inputFailed = true;
+            if (bytes > captureBytes.length) {
+                inputFailure = "capture_io";
+                return;
+            }
+            if (bytes > MAX_INPUT - sentBytes) {
+                inputFailure = "capture_limit";
                 return;
             }
             for (int i = 0; i < count; i++) {
@@ -209,7 +216,7 @@ final class RealtimeAudio {
                 capture.write(captureBytes, 0, bytes);
                 sentBytes += bytes;
             } catch (IOException failure) {
-                inputFailed = true;
+                inputFailure = "capture_io";
             }
         }
     }
@@ -234,9 +241,12 @@ final class RealtimeAudio {
             if (now >= nextStatusRead || requestedPlayback != appliedPlayback) {
                 nextStatusRead = now + 100;
                 String[] line = readStatus();
+                boolean current = false;
                 if (line.length >= 2 && id.equals(line[0])) {
+                    String code = line.length == 3 ? line[2] : "";
                     switch (line[1]) {
                         case "READY":
+                            current = true;
                             if (!ready && !stopped) {
                                 ready = true;
                                 notifyState("READY", "");
@@ -244,19 +254,37 @@ final class RealtimeAudio {
                             break;
                         case "ERROR":
                             stopPublished = true;
-                            finish("ERROR", "ChatGPT 云端实时语音连接中断");
+                            if (stopped) finish("CLOSED", "");
+                            else finishError(code);
                             return;
                         case "CLOSED":
-                            finish("CLOSED", "");
+                            stopPublished = true;
+                            if (stopped || "stopped".equals(code) || "cancelled".equals(code)) {
+                                finish("CLOSED", "");
+                            } else {
+                                finishError(code.isEmpty() ? "remote_closed" : code);
+                            }
                             return;
                         default:
                             break;
                     }
                 }
+                if (!stopped && statusWatch.lost(now, current)) {
+                    // The daemon clears rt.status when it restarts. There is no
+                    // active transport left to consume a fresh rt.stop marker.
+                    stopPublished = true;
+                    finishError("status_lost");
+                    return;
+                }
                 checkCaption = ready && !stopped;
             }
+            String captureError;
             synchronized (captureLock) {
-                if (inputFailed) throw new IOException("PCM capture limit or write failure");
+                captureError = inputFailure;
+            }
+            if (!stopped && captureError != null) {
+                finishError(captureError);
+                return;
             }
             if (stopped) {
                 if (!stopPublished) {
@@ -271,18 +299,24 @@ final class RealtimeAudio {
             } else {
                 applyPlaybackSetting();
                 if (ready && expectsPlayback()) {
-                    readReplyEvents(now, checkCaption);
-                    if (holdingReply) dropHeldReply(now);
-                    else playReply(now);
+                    try {
+                        readReplyEvents(now, checkCaption);
+                        if (holdingReply) dropHeldReply(now);
+                        else playReply(now);
+                    } catch (IOException | RuntimeException failure) {
+                        finishError("playback_io");
+                        return;
+                    }
                 } else if (!ready && now >= deadline) {
-                    throw new IOException("Timed out waiting for realtime readiness");
+                    finishError("startup_timeout");
+                    return;
                 } else if (checkCaption) {
                     readCaption();
                 }
             }
-            schedule(ready && expectsPlayback() && !stopped ? 20 : 75);
+            if (!finished) schedule(ready && expectsPlayback() && !stopped ? 20 : 75);
         } catch (IOException | RuntimeException failure) {
-            finish("ERROR", "无法继续 ChatGPT 云端实时语音，请重新开始");
+            finishError(ready ? "" : "setup_failed");
         }
     }
 
@@ -391,9 +425,7 @@ final class RealtimeAudio {
     }
 
     private void dropHeldReply(long now) throws IOException {
-        if (reply == null && Files.isRegularFile(output.toPath(), LinkOption.NOFOLLOW_LINKS)) {
-            reply = new RandomAccessFile(output, "r");
-        }
+        if (reply == null) reply = openReply();
         if (reply != null) {
             long end = reply.length() & ~1L;
             long backlog = end - reply.getFilePointer();
@@ -427,9 +459,20 @@ final class RealtimeAudio {
         buffered = 0;
         playedBytes = 0;
         framesWritten = 0;
-        if (skipExistingAudio && Files.isRegularFile(output.toPath(), LinkOption.NOFOLLOW_LINKS)) {
-            reply = new RandomAccessFile(output, "r");
-            reply.seek((reply.length() + 1) & ~1L);
+        if (skipExistingAudio) {
+            reply = openReply();
+            if (reply != null) reply.seek((reply.length() + 1) & ~1L);
+        }
+    }
+
+    private RandomAccessFile openReply() throws IOException {
+        if (!Files.isRegularFile(output.toPath(), LinkOption.NOFOLLOW_LINKS)) return null;
+        try {
+            return new RandomAccessFile(output, "r");
+        } catch (FileNotFoundException failure) {
+            // Terminal cleanup may unlink PCM just before publishing its status.
+            if (Files.notExists(output.toPath(), LinkOption.NOFOLLOW_LINKS)) return null;
+            throw failure;
         }
     }
 
@@ -490,7 +533,7 @@ final class RealtimeAudio {
                     if (expectsPlayback()) readReplyEvents(SystemClock.elapsedRealtime(), true);
                     else readCaption();
                 } catch (IOException | RuntimeException failure) {
-                    finish("ERROR", "无法继续 ChatGPT 云端实时语音，请重新开始");
+                    finishError("playback_io");
                 }
                 return;
             }
@@ -505,12 +548,15 @@ final class RealtimeAudio {
 
     private void playReply(long now) throws IOException {
         if (reply == null) {
-            if (!Files.isRegularFile(output.toPath(), LinkOption.NOFOLLOW_LINKS)) return;
-            reply = new RandomAccessFile(output, "r");
+            reply = openReply();
+            if (reply == null) return;
         }
         if (buffered == playedBytes) {
             long length = reply.length();
-            if (length > MAX_OUTPUT) throw new IOException("PCM playback limit");
+            if (length > MAX_OUTPUT) {
+                finishError("playback_limit");
+                return;
+            }
             int count = (int) Math.min(playbackBytes.length, Math.max(0, length - reply.getFilePointer())) & ~1;
             if (count > 0) {
                 reply.readFully(playbackBytes, 0, count);
@@ -526,7 +572,10 @@ final class RealtimeAudio {
             long pendingFrames = Math.max(0, framesWritten - alreadyPlayed);
             long expectedFirstFrame = System.nanoTime() + pendingFrames * 1_000_000_000L / OUTPUT_RATE;
             int written = speaker.write(playbackBytes, playedBytes, buffered - playedBytes, AudioTrack.WRITE_NON_BLOCKING);
-            if (written < 0 || (written & 1) != 0) throw new IOException("Could not play PCM reply");
+            if (written < 0 || (written & 1) != 0) {
+                finishError("playback_io");
+                return;
+            }
             if (written > 0) {
                 echoProcessor.addPlayback(playbackBytes, playedBytes, written, expectedFirstFrame, pendingFrames > 0);
                 if (isAudible(playbackBytes, playedBytes, written)) {
@@ -616,6 +665,10 @@ final class RealtimeAudio {
             try { reply.close(); } catch (IOException ignored) { }
             reply = null;
         }
+    }
+
+    private void finishError(String code) {
+        finish("ERROR", RealtimeEndReason.message(code, ready));
     }
 
     private void finish(String state, String detail) {
