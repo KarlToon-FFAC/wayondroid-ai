@@ -5,7 +5,9 @@
 - 主 Codex 是用户唯一的需求对接人，负责澄清目标、划分优先级、设计架构与接口、拆解工作、调度执行、集成验收和交付。先明确每个任务的范围、依赖、文件归属、约束和可验证的完成标准。
 - 开发执行交给本机 Antigravity CLI。按用户要求在相应项目子目录中启动独立会话，用 `agy --remote-control --dangerously-skip-permissions` 并明确限定任务和文件范围，自动批准该项目内的工具调用。不要把此配置改成全局授权。若 PATH 未更新，可使用工作区父目录下 .tools/agy-native/agy.exe。不要擅自改成其他执行代理或省略远程控制选项。
 - 每批启动后立即告知用户实际启动的数量、工作区、任务、模型和强度，便于在 Antigravity 网页面板查看。常规任务用 `--model gemini-helium-xhigh --effort xhigh`，复杂任务用 `--model claude-sonnet-5-5-medium --effort medium`。如果需要重启为全新任务，关闭旧会话后重新分发，不复用旧会话上下文。
-- 常规实现、明确的编码与测试任务默认选 Helium（H），思考强度 Extra High。复杂设计落地、跨模块问题与疑难调试选 Claude Sonnet 5.5，思考强度 Medium。启动前按本机 `agy models` 和 `agy --help` 核实模型标识与参数。指定模型、档位、登录或远程控制不可用时说明阻塞，不静默替换。手机上真实对话验证的模型限制另见下文。
+- 大部分任务优先 Helium（H）Extra High。保护 Sonnet 额度，仅在明确需要复杂推理时使用 Claude Sonnet 5.5 Medium。Sonnet 的额度明确用尽时用户授权改用 Gemini Neon（N），默认 `--model gemini-4-neon-medium --effort medium`，报告切换和原因。此约定仅限 Antigravity 分工。手机上真实对话验证的模型限制另见下文。
+- 启动前用本机 `agy models` 和 `agy --help` 核实标识与参数。模型暂不可用先保留原会话，等待 CLI 自带重试。仍需手动 Retry 时优先用项目内 `scripts/agy/remote_retry.py` 有界重试。禁止对登录、授权、命令执行确认或计费提示自动回车，不以重复发起同一任务替代重试。重试耗尽后报告，区分临时不可用、额度用尽和网络错误。
+- Windows 新任务默认通过该脚本启动，工作目录选负责的项目子目录。本机可用 `D:/git/.tools/agy-native/retry-env/Scripts/python.exe -B D:/git/wayondroid-ai/scripts/agy/remote_retry.py --agy D:/git/.tools/agy-native/agy.exe -- --remote-control --dangerously-skip-permissions --model gemini-helium-xhigh --effort xhigh -i "任务内容"`。保持交互式终端。其他电脑按 [运行说明](scripts/agy/README.md) 建立本地环境。脚本只处理明确的重试菜单，不监控其他程序。
 - 独立任务可并行，最多 6 个子任务，避免多个任务同时修改同一文件。主 Codex 节省 token，主要做前期设计、分工与最终验收，不持续读取下游对话。只在阻塞、里程碑或收尾时查看必要状态、差异及测试证据。验收不通过时给出明确缺陷和复测条件再派回。
 - 不向外部分发账号凭据、授权码、私钥、隐私内容或未脱敏日志。主 Codex 负责检查分支、评估变更、复现关键路径、核验产物和汇报已验证范围。
 
@@ -14,6 +16,8 @@
 - 在 agentos/native-runtime 分支开发普通 Android 同屏助手，先读 docs/agentos-native。Native 与 Wayondroid 分开构建和安装。下面关于内嵌设备、特权和直接操作的规则只适用于 Guest。
 - P0-A 仅在用户授权的原生测试 APK 内验证 Codex、MCP 和登录。无线调试用于安装、测试、收集白名单诊断，禁止访问用户其他应用内容、读取凭据或降低平台保护。
 - 使用用户账号做真实文本对话验证时只允许 GPT-6.1 Terra 标准速度。核对模型与服务层级，缺失或不一致就停止，不自动切换其他型号或加速档。
+- Native 的单次语音与持续通话有独立入口，互斥且都要手动开启。点一下单次语音，手机只判断停顿，先释放麦克风，再交给 ChatGPT 云端转写并提交到当前任务。追加指令需要再次点击。禁止降级到本地识别、静默打开持续通话、后台预连或使用单独计费的 API。持续通话才允许在回答过程中持续收音。
+- 普通对话和同屏指导权限分开。普通对话无需无障碍。同屏必须手动选择单一应用并限时授权，指导进程使用临时线程，不得污染普通历史。P0-B 仅观察和指示，不注入点击。无线调试用于安装和限定验收，用户要求等再次复现后再调查断连。
 - 默认待命。未来观察、指导与接管分权，执行前由模型之外的策略检查。禁止向模型开放通用 Shell、任意 Binder、支付、身份验证和权限自授。Shizuku 增强可选。分开记录编译、安装、运行、登录、模型、工具和真机控制证据。
 
 ## 协作及原有 Guest 路线
