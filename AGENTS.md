@@ -1,5 +1,13 @@
 # AgentOS 项目协作约定
 
+## Native 独立路线
+
+- 在 agentos/native-runtime 分支开发普通 Android 同屏助手，先读 docs/agentos-native。Native 与 Wayondroid 分开构建和安装。下面关于内嵌设备、特权和直接操作的规则只适用于 Guest。
+- P0-A 仅在用户授权的原生测试 APK 内验证 Codex、MCP 和登录。无线调试用于安装、测试、收集白名单诊断，禁止访问用户其他应用内容、读取凭据或降低平台保护。
+- 默认待命。未来观察、指导与接管分权，执行前由模型之外的策略检查。禁止向模型开放通用 Shell、任意 Binder、支付、身份验证和权限自授。Shizuku 增强可选。分开记录编译、安装、运行、登录、模型、工具和真机控制证据。
+
+## 协作及原有 Guest 路线
+
 - 用户直接与主 Codex 对接需求。主 Codex 负责项目管理、团队调度、架构设计、拆分任务、接口决策、集成和验收。
 - 每次分工前查询最新可用模型。复杂实现、跨模块推理和疑难调试优先分配给最新 Sol，范围明确的检索、测试和文档优先分配给最新 Luna。独立任务并行，明确文件归属。主 Codex 负责最终结果。
 - 先读 docs/agentos/PROJECT_BRIEF.md 和 P0_INSTALL_TEST.md。目标是手机端独立运行 Codex 和 Guest Computer Use，ADB 用于开发验证。用户已在手机安装并进入 Guest，每次验证先核实连接和实例状态。
