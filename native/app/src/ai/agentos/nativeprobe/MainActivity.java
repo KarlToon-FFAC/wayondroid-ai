@@ -13,6 +13,8 @@ import android.view.*;
 import android.widget.*;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.util.*;
 
 public final class MainActivity extends Activity {
@@ -26,6 +28,9 @@ public final class MainActivity extends Activity {
     private enum AccountState {
         UNKNOWN, CHECKING, AUTHENTICATED, LOGIN_REQUIRED, LOGGING_IN, LOGIN_FAILED, ACCOUNT_ERROR, STOPPED
     }
+    private enum AutoStartup {
+        NONE, WAIT_ACCOUNT, WAIT_RESUME, WAIT_STOP
+    }
     private RuntimeHost runtime;
     private TextView status, output, secret, steps, progress, accountStatus, loginHint;
     private LinearLayout loginActions, refreshRow;
@@ -35,6 +40,10 @@ public final class MainActivity extends Activity {
     private String accountCode = "";
     private boolean hasDeviceCode;
     private boolean autoAccountChecked;
+    private AutoStartup autoStartup = AutoStartup.NONE;
+    private boolean autoResumeTried;
+    private String autoFinalStatus = "";
+    private String autoFinalProgress = "";
     private String current="";
     private long began;
     private boolean batch;
@@ -138,6 +147,7 @@ public final class MainActivity extends Activity {
         renderAccount();
         if(!autoAccountChecked){
             autoAccountChecked=true;
+            autoStartup=AutoStartup.WAIT_ACCOUNT;
             start("account","");
         }
     }
@@ -197,8 +207,32 @@ public final class MainActivity extends Activity {
         if(titles.containsKey(op))return titles.get(op);
         switch(op){case "chat":return "模型对话";case "login":return "设备登录";case "resume":return "会话恢复";case "stop":return "停止";default:return "运行环境";}
     }
+    private void clearAutoStartup(){
+        autoStartup=AutoStartup.NONE;
+        autoFinalStatus="";
+        autoFinalProgress="";
+    }
+    private boolean hasSavedThreadFile(){
+        try{
+            return Files.isRegularFile(
+                    new File(new File(getFilesDir(),"native"),"thread-id").toPath(),
+                    LinkOption.NOFOLLOW_LINKS);
+        }catch(Exception ignored){
+            return false;
+        }
+    }
+    private void startAutoStop(boolean dispatch){
+        autoStartup=AutoStartup.WAIT_STOP;
+        current="stop";
+        began=SystemClock.elapsedRealtime();
+        status.setText("正在验证 · 停止");
+        progress.setText(autoFinalProgress);
+        if(dispatch)runtime.start("stop","");
+    }
     private void stop(){
         String interrupted=current;
+        boolean autoStopPending=autoStartup==AutoStartup.WAIT_STOP&&"stop".equals(interrupted);
+        clearAutoStartup();
         queue.clear();batch=false;current="stop";began=SystemClock.elapsedRealtime();clearSecret();
         if("login".equals(interrupted)||accountState==AccountState.LOGGING_IN){
             setAccountState(AccountState.STOPPED,"device_login_stopped");
@@ -207,7 +241,7 @@ public final class MainActivity extends Activity {
         }else{
             renderAccount();
         }
-        runtime.start("stop","");
+        if(!autoStopPending)runtime.start("stop","");
     }
     private void clearSecret(){
         hasDeviceCode=false;
@@ -376,6 +410,7 @@ public final class MainActivity extends Activity {
         boolean failed=state.equals("error")||state.equals("busy");
         if(op.equals("runtime")&&failed){
             String interrupted=current;
+            clearAutoStartup();
             queue.clear();batch=false;current="";clearSecret();
             if("login".equals(interrupted)||accountState==AccountState.LOGGING_IN){
                 setAccountState(AccountState.LOGIN_FAILED,code);
@@ -428,6 +463,36 @@ public final class MainActivity extends Activity {
         status.setText(title(op)+" · "+desc);
         progress.setText((op.equals("version")&&!opFailed?"Codex 0.179.0":code)+"  ·  "+ms+" ms");
         current="";
+        if(autoStartup==AutoStartup.WAIT_ACCOUNT&&"account".equals(op)){
+            autoFinalStatus=title(op)+" · "+desc;
+            autoFinalProgress=code+"  ·  "+ms+" ms";
+            if(accountState==AccountState.AUTHENTICATED&&!autoResumeTried&&hasSavedThreadFile()){
+                autoResumeTried=true;
+                autoStartup=AutoStartup.WAIT_RESUME;
+                start("resume","");
+                return;
+            }
+            boolean hostStopping=failed&&("runtime_io_failure".equals(code)||"runtime_setup_failed".equals(code));
+            startAutoStop(!hostStopping);
+            return;
+        }
+        if(autoStartup==AutoStartup.WAIT_RESUME&&"resume".equals(op)){
+            autoFinalStatus=opFailed?"已登录 · 历史恢复失败":"已登录 · 历史恢复完成";
+            autoFinalProgress="chatgpt_authenticated  ·  "+code+"  ·  "+ms+" ms";
+            boolean hostStopping=failed&&("runtime_io_failure".equals(code)||"runtime_setup_failed".equals(code));
+            startAutoStop(!hostStopping);
+            return;
+        }
+        if(autoStartup==AutoStartup.WAIT_STOP&&"stop".equals(op)){
+            String finalStatus=failed?autoFinalStatus+" · 停止失败":autoFinalStatus;
+            String finalProgress=failed?autoFinalProgress+"  ·  "+code:autoFinalProgress;
+            clearAutoStartup();
+            status.setText(finalStatus);
+            progress.setText(finalProgress);
+            renderAccount();
+            run.setText("开始基础自检");
+            return;
+        }
         if(batch){count++;if(opFailed)errors++;next();}
         else run.setText("开始基础自检");
     }
@@ -450,6 +515,6 @@ public final class MainActivity extends Activity {
         }catch(Exception ignored){toast("未能导出");}
     }
     @Override protected void onDestroy(){
-        if(runtime!=null)runtime.close();clearSecret();super.onDestroy();
+        clearAutoStartup();if(runtime!=null)runtime.close();clearSecret();super.onDestroy();
     }
 }
