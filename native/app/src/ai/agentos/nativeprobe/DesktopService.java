@@ -19,6 +19,7 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.widget.Toast;
 
 /**
  * Foreground service hosting the manually started floating orb (DesktopOverlay) and its chat.
@@ -31,6 +32,8 @@ public final class DesktopService extends Service {
     static final String EXTRA_MIC = "mic";
     private static final String CHANNEL = "desktop_orb";
     private static final int NOTE_ID = 7301;
+    private static final long ATTACH_RETRY_DELAY_MS = 250L;
+    private static final int MAX_ATTACH_RETRIES = 2;
 
     private static volatile DesktopService current;
 
@@ -48,11 +51,17 @@ public final class DesktopService extends Service {
     private boolean destroyed;
     private boolean micTypeActive;
     private boolean stopRequested;
+    private int attachRetries;
+    private boolean attachRetryQueued;
     private AppOpsManager appOps;
     private AppOpsManager.OnOpChangedListener opListener;
     private BroadcastReceiver screenReceiver;
 
     private final Runnable evaluateRun = this::evaluate;
+    private final Runnable attachRetryRun = () -> {
+        attachRetryQueued = false;
+        evaluate();
+    };
 
     // ---- static control surface ----
 
@@ -220,20 +229,58 @@ public final class DesktopService extends Service {
         return (pm != null && !pm.isInteractive()) || (km != null && km.isKeyguardLocked());
     }
 
+    private void cancelAttachRetry(boolean resetCount) {
+        if (attachRetryQueued) {
+            main.removeCallbacks(attachRetryRun);
+            attachRetryQueued = false;
+        }
+        if (resetCount) attachRetries = 0;
+    }
+
+    private void failAndStop(String message) {
+        shown = false;
+        if (overlay != null) {
+            try { overlay.close(); } catch (Throwable ignored) { }
+            overlay = null;
+        }
+        try {
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+        } catch (RuntimeException ignored) { }
+        stopSelf();
+    }
+
     private void evaluate() {
-        if (destroyed || overlay == null) return;
-        if (!canStart(this)) { stopSelf(); return; }
+        if (destroyed || overlay == null) {
+            cancelAttachRetry(true);
+            return;
+        }
+        if (!canStart(this)) {
+            boolean failingAttach = attachRetries > 0 || attachRetryQueued;
+            cancelAttachRetry(true);
+            if (failingAttach) failAndStop("悬浮窗权限未开启，悬浮球已停止");
+            else stopSelf();
+            return;
+        }
         boolean locked = lockedOrOff();
         boolean blocked = mainVisible || guideActive || locked;
         if (blocked) {
+            cancelAttachRetry(true);
             stopCapture(); // mic/call/recording ends at once; text tasks keep running
             if (shown) hideOverlay(false);
             return;
         }
-        if (shown) return;
+        if (shown && overlay.isBallAttached()) {
+            cancelAttachRetry(true);
+            return;
+        }
+        shown = false;
         // Single daemon: Main must not own one while the orb is up, and must not be mid-task.
-        if (mainBusy) return;
+        if (mainBusy) {
+            cancelAttachRetry(true);
+            return;
+        }
         if (!mainDaemonFree) {
+            cancelAttachRetry(true);
             Runnable stopper = mainStopper;
             if (stopper == null) {
                 mainDaemonFree = true;
@@ -243,15 +290,31 @@ public final class DesktopService extends Service {
             }
             return; // wait for mainRuntimeStopped()
         }
+        if (attachRetryQueued) return;
         try {
             overlay.show();
-            shown = true;
+            if (overlay.isBallAttached()) {
+                shown = true;
+                cancelAttachRetry(true);
+                return;
+            }
         } catch (Throwable t) {
-            shown = false;
-            try { overlay.close(); } catch (Throwable ignored) { }
-            overlay = null;
-            stopSelf();
+            // Handled below via bounded retry / final failure teardown.
         }
+        shown = false;
+        if (!canStart(this)) {
+            cancelAttachRetry(true);
+            failAndStop("悬浮窗权限未开启，悬浮球已停止");
+            return;
+        }
+        if (attachRetries < MAX_ATTACH_RETRIES) {
+            attachRetries++;
+            attachRetryQueued = true;
+            main.postDelayed(attachRetryRun, ATTACH_RETRY_DELAY_MS);
+            return;
+        }
+        cancelAttachRetry(true);
+        failAndStop("无法显示悬浮球，请检查悬浮窗权限后重试");
     }
 
     private void hideOverlay(boolean stopCapture) {
@@ -323,6 +386,7 @@ public final class DesktopService extends Service {
     @Override public void onDestroy() {
         destroyed = true;
         if (current == this) current = null;
+        cancelAttachRetry(true);
         main.removeCallbacksAndMessages(null);
         if (appOps != null && opListener != null) {
             try { appOps.stopWatchingMode(opListener); } catch (RuntimeException ignored) { }

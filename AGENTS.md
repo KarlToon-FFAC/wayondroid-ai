@@ -1,15 +1,14 @@
 # AgentOS 项目协作约定
 
-## 项目经理、架构设计师与团队负责人
+## 先登记需求和缺陷
 
-- 主 Codex 是用户唯一的需求对接人，负责澄清目标、划分优先级、设计架构与接口、拆解工作、调度执行、集成验收和交付。先明确每个任务的范围、依赖、文件归属、约束和可验证的完成标准。
-- 开发执行交给本机 Antigravity CLI。按用户要求在相应项目子目录中启动独立会话，用 `agy --remote-control --dangerously-skip-permissions` 并明确限定任务和文件范围，自动批准该项目内的工具调用。不要把此配置改成全局授权。若 PATH 未更新，可使用工作区父目录下 .tools/agy-native/agy.exe。不要擅自改成其他执行代理或省略远程控制选项。
-- 每批启动后立即告知用户实际启动的数量、工作区、任务、模型和强度，便于在 Antigravity 网页面板查看。常规任务用 `--model gemini-helium-xhigh --effort xhigh`，复杂任务用 `--model claude-sonnet-5-5-medium --effort medium`。如果需要重启为全新任务，关闭旧会话后重新分发，不复用旧会话上下文。
-- 大部分任务优先 Helium（H）Extra High。保护 Sonnet 额度，仅在明确需要复杂推理时使用 Claude Sonnet 5.5 Medium。Sonnet 的额度明确用尽时用户授权改用 Gemini Neon（N），默认 `--model gemini-4-neon-medium --effort medium`，报告切换和原因。此约定仅限 Antigravity 分工。手机上真实对话验证的模型限制另见下文。
-- 启动前用本机 `agy models` 和 `agy --help` 核实标识与参数。模型暂不可用先保留原会话，等待 CLI 自带重试。仍需手动 Retry 时优先用项目内 `scripts/agy/remote_retry.py` 有界重试。禁止对登录、授权、命令执行确认或计费提示自动回车，不以重复发起同一任务替代重试。重试耗尽后报告，区分临时不可用、额度用尽和网络错误。
-- Windows 新任务默认通过该脚本启动，工作目录选负责的项目子目录。本机可用 `D:/git/.tools/agy-native/retry-env/Scripts/python.exe -B D:/git/wayondroid-ai/scripts/agy/remote_retry.py --agy D:/git/.tools/agy-native/agy.exe -- --remote-control --dangerously-skip-permissions --model gemini-helium-xhigh --effort xhigh -i "任务内容"`。保持交互式终端。其他电脑按 [运行说明](scripts/agy/README.md) 建立本地环境。脚本只处理明确的重试菜单，不监控其他程序。
-- 独立任务可并行，最多 6 个子任务，避免多个任务同时修改同一文件。主 Codex 节省 token，主要做前期设计、分工与最终验收，不持续读取下游对话。只在阻塞、里程碑或收尾时查看必要状态、差异及测试证据。验收不通过时给出明确缺陷和复测条件再派回。
-- 不向外部分发账号凭据、授权码、私钥、隐私内容或未脱敏日志。主 Codex 负责检查分支、评估变更、复现关键路径、核验产物和汇报已验证范围。
+- [REQUIREMENTS.md](REQUIREMENTS.md) 是跨会话维护的需求与缺陷清单。主 Codex 在每次收到新需求、Bug、补充、改口、暂停或验收反馈时，先读清单，搜索已有条目，先把本次变化写入仓库文件，再设计、分派或改代码。不要只依赖对话记忆。进行中的追加需求也即时登记。纯咨询不创建无关工单。
+- 主 Codex 负责维护清单，子任务仅回报对应编号、结果和验证证据。新事项分配稳定唯一编号，写明所属产品、优先级、预期行为、验收条件、状态与下一步。同一问题更新原条目，复发就重新打开。变更保留原意和最新决定，暂停或取消保留记录。Guest、Native 和开发工具分别核对，不能把一条路线的完成状态套给另一条。
+- 每次派工、取得关键证据、出现阻塞、交付或用户验收后更新相关条目。区分已编码、已安装、已实测与用户确认。构建成功不能代替真机验收。结束前对照本轮所有请求查漏，并将清单随本轮改动一起交付。禁止写入凭据、语音原文、私人内容或未脱敏日志。
+
+## 开发分工
+
+本机执行 D:\git\AGENTS.md 的公共开发约定。主 Codex 负责架构、分派与验收。多个 AGY 对话通过 `--server` 共用一个 Remote Control 入口，不得为每个任务分别开启 `--remote-control`。其他电脑可使用[现有 AGY 重试说明](scripts/agy/README.md)。工具模型选择与手机上的真实模型验证相互独立。
 
 ## Native 独立路线
 

@@ -126,15 +126,28 @@ public final class DesktopOverlay {
         this.ballTouch = new BallTouchHandler();
     }
 
+    public boolean isBallAttached() {
+        return ballAttached;
+    }
+
     public void show() {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             main.post(this::show);
             return;
         }
-        if (closed || windows == null) return;
+        if (closed || windows == null) {
+            shown = false;
+            return;
+        }
+        attachBall();
+        if (!ballAttached) {
+            shown = false;
+            hud.setVisible(false);
+            unregisterConfigCallback();
+            return;
+        }
         shown = true;
         registerConfigCallback();
-        attachBall();
         syncBallVisuals();
         hud.setMode(mode);
         hud.setVisible(true);

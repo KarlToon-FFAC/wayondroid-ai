@@ -25,14 +25,18 @@ Pinned dependencies are listed in `requirements.txt` (`pywinpty==3.1.2`,
 
 ## Usage
 
+Attach each conversation to the single shared AGY remote control daemon with
+`--server` instead of starting a new remote control instance per shell:
+
 ```powershell
 D:\git\.tools\agy-native\retry-env\Scripts\python.exe scripts\agy\remote_retry.py `
   --agy D:\git\.tools\agy-native\agy.exe `
-  -- --remote-control --dangerously-skip-permissions --model gemini-helium-xhigh --effort xhigh -i "<prompt>"
+  -- --server --dangerously-skip-permissions --model gemini-helium-xhigh --effort xhigh -i "<prompt>"
 ```
 
-All flags after `--` are passed through to `agy`. `--remote-control` is
-required.
+All flags after `--` are passed through to `agy`. Literal `--server` is
+required; `--server=...`, `--remote-control`, and `--no-server` (including `=`
+forms) are rejected to prevent overriding or spawning new instances.
 
 ### Model Defaults and Fallback
 

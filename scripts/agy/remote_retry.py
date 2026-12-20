@@ -16,8 +16,14 @@ def parse_args(argv: list[str] | None = None) -> tuple[str, list[str]]:
     parser = argparse.ArgumentParser(description="Interactive Windows TTY proxy for AGY.")
     parser.add_argument("--agy", required=True, help="Path to agy executable.")
     ns = parser.parse_args(head)
-    if "--remote-control" not in child:
-        parser.error("child arguments after '--' must include --remote-control")
+    for arg in child:
+        flag = arg.partition("=")[0]
+        if flag in ("--remote-control", "--no-server"):
+            parser.error(f"child arguments after '--' must not include {flag}")
+        if arg.startswith("--server="):
+            parser.error("child arguments after '--' must use literal --server, not --server=...")
+    if "--server" not in child:
+        parser.error("child arguments after '--' must include --server")
     return ns.agy, child
 
 def _console_modes(saved: list[tuple[int, int]] | None = None) -> list[tuple[int, int]]:
