@@ -23,10 +23,18 @@ public final class MainActivity extends Activity {
     private final Map<String,String> titles=new HashMap<>();
     private final ArrayDeque<String> queue=new ArrayDeque<>();
     private final ArrayDeque<String> log=new ArrayDeque<>();
+    private enum AccountState {
+        UNKNOWN, CHECKING, AUTHENTICATED, LOGIN_REQUIRED, LOGGING_IN, LOGIN_FAILED, ACCOUNT_ERROR, STOPPED
+    }
     private RuntimeHost runtime;
-    private TextView status, output, secret, steps, progress;
+    private TextView status, output, secret, steps, progress, accountStatus, loginHint;
+    private LinearLayout loginActions, refreshRow;
     private EditText prompt;
-    private Button browser, run;
+    private Button browser, run, loginBtn, refreshAccount;
+    private AccountState accountState = AccountState.UNKNOWN;
+    private String accountCode = "";
+    private boolean hasDeviceCode;
+    private boolean autoAccountChecked;
     private String current="";
     private long began;
     private boolean batch;
@@ -93,13 +101,16 @@ public final class MainActivity extends Activity {
         }
         LinearLayout login=column(page);
         label(login,"ChatGPT 账户",17,INK,true);
-        label(login,"请为此应用单独授权。设备码只在这里显示，不要转发。",13,MUTE,false);
-        LinearLayout lr=row(login);
-        action(lr,"获取设备码",()->single("login"),true);
-        browser=action(lr,"打开授权页",()->{
+        accountStatus=label(login,"状态待确认",14,MUTE,true);
+        loginHint=label(login,"尚未确认当前账户状态，请点击刷新状态查询。",13,MUTE,false);
+        loginActions=row(login);
+        loginBtn=action(loginActions,"获取设备码",()->single("login"),true);
+        browser=action(loginActions,"打开授权页",()->{
             try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://auth.openai.com/codex/device")));}
             catch(Exception e){toast("请用浏览器打开 auth.openai.com/codex/device");}
         },false);
+        refreshRow=row(login);
+        refreshAccount=action(refreshRow,"刷新状态",()->single("account"),false);
         secret=label(login,"",17,BLUE,true);secret.setVisibility(View.GONE);
         secret.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         LinearLayout chat=column(page);
@@ -124,6 +135,15 @@ public final class MainActivity extends Activity {
         WindowInsetsController bars=getWindow().getInsetsController();
         if(bars!=null)bars.setSystemBarsAppearance(WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS,WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS);
         runtime=new RuntimeHost(this,(op,stateName,code,text)->runOnUiThread(()->accept(op,stateName,code,text)));
+        renderAccount();
+        if(!autoAccountChecked){
+            autoAccountChecked=true;
+            start("account","");
+        }
+    }
+    @Override protected void onResume(){
+        super.onResume();
+        renderAccount();
     }
     private void toast(String s){Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
     private boolean free(){
@@ -133,7 +153,10 @@ public final class MainActivity extends Activity {
     private void suite(){
         if(!free())return;
         queue.clear();queue.addAll(Arrays.asList(OPS));batch=true;count=errors=0;
-        for(String op:OPS){buttons.get(op).setText(titles.get(op));buttons.get(op).setTextColor(BLUE);}
+        for(String op:OPS){
+            if("account".equals(op))continue;
+            buttons.get(op).setText(titles.get(op));buttons.get(op).setTextColor(BLUE);
+        }
         next();
     }
     private void single(String op){if(free())start(op,"");}
@@ -141,7 +164,10 @@ public final class MainActivity extends Activity {
         if(!queue.isEmpty()){start(queue.removeFirst(),"");return;}
         batch=false;
         status.setText(errors==0?"自检完成":"自检完成 · "+errors+" 项需检查");
-        progress.setText("已完成 "+count+" 项。请在下方单独授权，验证真实对话。");
+        String hint=accountState==AccountState.AUTHENTICATED?"账户已登录，可直接验证真实对话。"
+                :accountState==AccountState.LOGIN_REQUIRED?"请在下方单独授权，验证真实对话。"
+                :"请先在下方确认账户状态，再验证真实对话。";
+        progress.setText("已完成 "+count+" 项。"+hint);
         run.setText("重新自检");
     }
     private void submit(String op){
@@ -157,19 +183,176 @@ public final class MainActivity extends Activity {
         current=op;began=SystemClock.elapsedRealtime();
         status.setText("正在验证 · "+title(op));
         if(batch)run.setText("自检中   "+(count+1)+" / "+OPS.length);
+        if("account".equals(op)){
+            setAccountState(AccountState.CHECKING,"");
+            if(!batch)progress.setText("正在检查本机 ChatGPT 登录状态，不发起登录或模型对话。");
+        }else if("login".equals(op)){
+            clearSecret();
+            setAccountState(AccountState.LOGGING_IN,"");
+            progress.setText("正在请求设备码，等待浏览器授权。");
+        }
         runtime.start(op,text);
     }
     private String title(String op){
         if(titles.containsKey(op))return titles.get(op);
         switch(op){case "chat":return "模型对话";case "login":return "设备登录";case "resume":return "会话恢复";case "stop":return "停止";default:return "运行环境";}
     }
-    private void stop(){queue.clear();batch=false;current="stop";began=SystemClock.elapsedRealtime();clearSecret();runtime.start("stop","");}
-    private void clearSecret(){secret.setText("");secret.setVisibility(View.GONE);}
+    private void stop(){
+        String interrupted=current;
+        queue.clear();batch=false;current="stop";began=SystemClock.elapsedRealtime();clearSecret();
+        if("login".equals(interrupted)||accountState==AccountState.LOGGING_IN){
+            setAccountState(AccountState.STOPPED,"device_login_stopped");
+        }else if("account".equals(interrupted)||accountState==AccountState.CHECKING){
+            setAccountState(AccountState.STOPPED,"account_check_stopped");
+        }else{
+            renderAccount();
+        }
+        runtime.start("stop","");
+    }
+    private void clearSecret(){
+        hasDeviceCode=false;
+        if(secret!=null){secret.setText("");secret.setVisibility(View.GONE);}
+    }
+    private void setAccountState(AccountState state,String code){
+        accountState=state;
+        accountCode=code==null?"":code;
+        if(state!=AccountState.LOGGING_IN)clearSecret();
+        renderAccount();
+    }
+    private void renderAccount(){
+        if(accountStatus==null||loginHint==null||loginActions==null||refreshRow==null
+                ||loginBtn==null||browser==null||refreshAccount==null||secret==null)return;
+        boolean showLoginBtn=false,loginBtnEnabled=true,showBrowser=false;
+        boolean showRefresh=false,refreshEnabled=true,showHint=true;
+        String loginText="获取设备码",refreshText="刷新状态",stateText,hintText="",buttonText="账户状态";
+        int stateColor=MUTE,buttonColor=BLUE;
+        switch(accountState){
+            case AUTHENTICATED:
+                stateText="已登录 · ChatGPT 账户";
+                stateColor=0xff087055;
+                showHint=false;
+                showRefresh=true;
+                buttonText="账户状态 · 已登录";
+                buttonColor=0xff087055;
+                break;
+            case CHECKING:
+                stateText="正在查询账户状态…";
+                stateColor=BLUE;
+                hintText="正在检查本机 ChatGPT 登录状态，请稍候。";
+                showRefresh=true;
+                refreshEnabled=false;
+                refreshText="正在查询…";
+                buttonText="账户状态 · 查询中";
+                buttonColor=BLUE;
+                break;
+            case LOGIN_REQUIRED:
+                stateText="未登录";
+                stateColor=INK;
+                hintText="请为此应用单独授权。设备码只在这里显示，不要转发。";
+                showLoginBtn=true;
+                showBrowser=true;
+                showRefresh=true;
+                buttonText="账户状态 · 未登录";
+                buttonColor=MUTE;
+                break;
+            case LOGGING_IN:
+                stateColor=BLUE;
+                if(hasDeviceCode){
+                    stateText="登录中 · 等待浏览器授权";
+                    hintText="请点击打开授权页并输入下方设备码。设备码只在这里显示，不要转发。";
+                    showBrowser=true;
+                }else{
+                    stateText="登录中 · 正在获取设备码";
+                    hintText="正在向官方服务请求设备码。设备码只在这里显示，不要转发。";
+                    showLoginBtn=true;
+                    loginBtnEnabled=false;
+                    loginText="正在获取…";
+                }
+                buttonText="账户状态 · 登录中";
+                buttonColor=BLUE;
+                break;
+            case LOGIN_FAILED:{
+                boolean rejected="non_chatgpt_auth_rejected".equals(accountCode);
+                stateText=rejected?"非 ChatGPT 授权已拒绝":"登录未完成";
+                stateColor=0xffa13e28;
+                String detail=accountCode.isEmpty()?"":"（"+accountCode+"）";
+                hintText=rejected?"检测到非 ChatGPT 授权"+detail+"，已拒绝。请检查后点击刷新状态。"
+                        :"设备授权未完成"+detail+"，请查看本次诊断后重试或刷新状态。";
+                showLoginBtn=!rejected;
+                loginText="重新获取设备码";
+                showRefresh=true;
+                buttonText="账户状态 · 登录失败";
+                buttonColor=0xffa13e28;
+                break;
+            }
+            case ACCOUNT_ERROR:{
+                boolean rejected="non_chatgpt_auth_rejected".equals(accountCode);
+                stateText=rejected?"非 ChatGPT 授权已拒绝":"账户状态查询失败";
+                stateColor=0xffa13e28;
+                String detail=accountCode.isEmpty()?"":"（"+accountCode+"）";
+                hintText=rejected?"检测到非 ChatGPT 授权"+detail+"，已拒绝。请检查后点击刷新状态。"
+                        :"暂时无法读取账户状态"+detail+"，请点击刷新状态重试。";
+                showRefresh=true;
+                buttonText="账户状态 · 失败";
+                buttonColor=0xffa13e28;
+                break;
+            }
+            case STOPPED:
+                if("device_login_stopped".equals(accountCode)){
+                    stateText="登录已停止";
+                    hintText="已停止设备登录，尚未确认完成授权。可重新获取设备码或刷新状态。";
+                    showLoginBtn=true;
+                    buttonText="账户状态 · 已停止";
+                }else{
+                    stateText="状态待确认";
+                    hintText="已停止账户查询，请点击刷新状态重新确认。";
+                    buttonText="账户状态 · 待确认";
+                }
+                stateColor=MUTE;
+                showRefresh=true;
+                buttonColor=MUTE;
+                break;
+            default:
+                stateText="状态待确认";
+                stateColor=MUTE;
+                hintText="尚未确认当前账户状态，请点击刷新状态查询。";
+                showRefresh=true;
+                buttonText="账户状态";
+                buttonColor=BLUE;
+                break;
+        }
+        accountStatus.setText(stateText);
+        accountStatus.setTextColor(stateColor);
+        loginHint.setText(hintText);
+        loginHint.setVisibility(showHint?View.VISIBLE:View.GONE);
+        loginBtn.setText(loginText);
+        loginBtn.setEnabled(loginBtnEnabled);
+        loginBtn.setAlpha(loginBtnEnabled?1f:0.6f);
+        loginBtn.setVisibility(showLoginBtn?View.VISIBLE:View.GONE);
+        browser.setVisibility(showBrowser?View.VISIBLE:View.GONE);
+        loginActions.setVisibility((showLoginBtn||showBrowser)?View.VISIBLE:View.GONE);
+        refreshAccount.setText(refreshText);
+        refreshAccount.setEnabled(refreshEnabled);
+        refreshAccount.setAlpha(refreshEnabled?1f:0.6f);
+        refreshAccount.setVisibility(showRefresh?View.VISIBLE:View.GONE);
+        refreshRow.setVisibility(showRefresh?View.VISIBLE:View.GONE);
+        if(accountState!=AccountState.LOGGING_IN||!hasDeviceCode)clearSecret();
+        else secret.setVisibility(View.VISIBLE);
+        Button accountButton=buttons.get("account");
+        if(accountButton!=null){
+            accountButton.setText(buttonText);
+            accountButton.setTextColor(buttonColor);
+        }
+    }
     private void accept(String op,String state,String code,String text){
         if(isDestroyed()||isFinishing())return;
         if("private".equals(state)){
-            if(current.equals("login") && code.equals("device_login_code")){
-                secret.setText("设备码   "+text);secret.setVisibility(View.VISIBLE);
+            if(current.equals("login")&&accountState==AccountState.LOGGING_IN
+                    &&code.equals("device_login_code")&&!text.isEmpty()){
+                hasDeviceCode=true;
+                secret.setText("设备码   "+text);
+                secret.setVisibility(View.VISIBLE);
+                renderAccount();
                 toast("请点击打开授权页，在浏览器完成登录");
             }
             return;
@@ -183,28 +366,69 @@ public final class MainActivity extends Activity {
         String line=op+" "+state+" "+code+" "+ms+"ms";
         log.addFirst(line);if(log.size()>100)log.removeLast();
         steps.setText(android.text.TextUtils.join("\n",log));
-        if(state.equals("info"))return;
+        if(state.equals("info")){
+            if("chat".equals(op)&&op.equals(current)&&"turn_started".equals(code)
+                    &&accountState!=AccountState.AUTHENTICATED){
+                setAccountState(AccountState.AUTHENTICATED,"chatgpt_authenticated");
+            }
+            return;
+        }
         boolean failed=state.equals("error")||state.equals("busy");
-        if(op.equals("runtime")&&failed){queue.clear();batch=false;current="";clearSecret();status.setText("运行时中止");progress.setText(code);run.setText("重新自检");return;}
+        if(op.equals("runtime")&&failed){
+            String interrupted=current;
+            queue.clear();batch=false;current="";clearSecret();
+            if("login".equals(interrupted)||accountState==AccountState.LOGGING_IN){
+                setAccountState(AccountState.LOGIN_FAILED,code);
+            }else if("account".equals(interrupted)||accountState==AccountState.CHECKING){
+                setAccountState(AccountState.ACCOUNT_ERROR,code);
+            }else{
+                renderAccount();
+            }
+            status.setText("运行时中止");progress.setText(code);run.setText("重新自检");return;
+        }
         if(!op.equals(current))return;
         if(op.equals("login")){
             clearSecret();
-            if(failed)toast("设备授权没有完成，请查看本次诊断");
+            if(!failed&&"chatgpt_authenticated".equals(code)){
+                setAccountState(AccountState.AUTHENTICATED,code);
+            }else if("login_required".equals(code)){
+                setAccountState(AccountState.LOGIN_REQUIRED,code);
+            }else if(failed){
+                setAccountState(AccountState.LOGIN_FAILED,code);
+                toast("设备授权没有完成，请查看本次诊断");
+            }else{
+                setAccountState(AccountState.ACCOUNT_ERROR,code);
+            }
+        }else if(op.equals("account")){
+            if(!failed&&"chatgpt_authenticated".equals(code)){
+                setAccountState(AccountState.AUTHENTICATED,code);
+            }else if("login_required".equals(code)){
+                setAccountState(AccountState.LOGIN_REQUIRED,code);
+            }else{
+                setAccountState(AccountState.ACCOUNT_ERROR,code);
+            }
+        }else if(op.equals("chat")&&failed){
+            if("login_required".equals(code)){
+                setAccountState(AccountState.LOGIN_REQUIRED,code);
+            }else if("non_chatgpt_auth_rejected".equals(code)||code.startsWith("account_")){
+                setAccountState(AccountState.ACCOUNT_ERROR,code);
+            }
         }
-        String desc=code.equals("login_required")?"待登录":failed?"失败":"完成";
-        if(buttons.containsKey(op)){
+        boolean opFailed=failed||(("account".equals(op)||"login".equals(op))
+                &&!"chatgpt_authenticated".equals(code)&&!"login_required".equals(code));
+        String desc=opFailed&&!"login_required".equals(code)?"失败"
+                :"chatgpt_authenticated".equals(code)?"已登录"
+                :"login_required".equals(code)?"未登录"
+                :"完成";
+        if(buttons.containsKey(op)&&!"account".equals(op)){
             Button b=buttons.get(op);
             b.setText(titles.get(op)+" · "+desc);
-            b.setTextColor(failed?0xffa13e28:code.equals("login_required")?MUTE:0xff087055);
-        }
-        if(code.equals("chatgpt_authenticated")){
-            buttons.get("account").setText("账户状态 · 已登录");
-            buttons.get("account").setTextColor(0xff087055);
+            b.setTextColor(opFailed?0xffa13e28:"login_required".equals(code)?MUTE:0xff087055);
         }
         status.setText(title(op)+" · "+desc);
-        progress.setText((op.equals("version")&&!failed?"Codex 0.179.0":code)+"  ·  "+ms+" ms");
+        progress.setText((op.equals("version")&&!opFailed?"Codex 0.179.0":code)+"  ·  "+ms+" ms");
         current="";
-        if(batch){count++;if(failed)errors++;next();}
+        if(batch){count++;if(opFailed)errors++;next();}
         else run.setText("开始基础自检");
     }
     private void export(){
