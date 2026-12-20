@@ -56,14 +56,18 @@ func (c *child) stop() {
 	select {
 	case <-c.done:
 	case <-timer.C:
-		_ = syscall.Kill(-c.cmd.Process.Pid, syscall.SIGTERM)
+		if c.cmd != nil && c.cmd.Process != nil {
+			_ = syscall.Kill(-c.cmd.Process.Pid, syscall.SIGTERM)
+		}
 		select {
 		case <-c.done:
 		case <-time.After(500 * time.Millisecond):
 		}
 	}
 	// The app-server can start its own stdio MCP children.
-	_ = syscall.Kill(-c.cmd.Process.Pid, syscall.SIGKILL)
+	if c.cmd != nil && c.cmd.Process != nil {
+		_ = syscall.Kill(-c.cmd.Process.Pid, syscall.SIGKILL)
+	}
 	c.out.Close()
 	<-c.done
 }
