@@ -48,10 +48,74 @@ public final class MainActivity extends Activity {
     private TextView status, output, secret, steps, progress, accountStatus, heroAccount, loginHint, guideDesc, voiceStatus, lastTranscript;
     private LinearLayout loginActions, refreshRow, guideActiveActions, diagContent;
     private EditText prompt;
+    private Button orbBtn;
+    private void toggleOrb(){
+        if(DesktopService.isRunning()){
+            DesktopService.stop(this);
+            orbBtn.setText("开启悬浮球");
+            return;
+        }
+        if(!DesktopService.canStart(this)){
+            pendingOrbStart=true;
+            try{startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:"+getPackageName())));}
+            catch(RuntimeException e){pendingOrbStart=false;}
+            return;
+        }
+        beginOrbStart();
+    }
+    private static final int REQ_ORB_MIC_PERMISSION = 204;
+    private boolean pendingOrbStart, awaitingOrbMic, orbStopPending;
+    private final Runnable orbStopTimeout=()->{
+        if(!orbStopPending)return;
+        orbStopPending=false;
+        DesktopService.mainRuntimeStopped(false);
+    };
+    /** Optional mic consent is separate from the orb itself: text-only works without it. */
+    private void beginOrbStart(){
+        if(isFinishing()||isDestroyed()||DesktopService.isRunning())return;
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("开启悬浮球")
+                .setMessage("悬浮球可仅用文字，也可在你手动点击时使用麦克风语音。启用语音后，你手动点击麦克风时，音频会通过你已登录的 ChatGPT 上传到云端转写或通话，不使用本地识别。是否同时授权麦克风？")
+                .setPositiveButton("启用语音",(d,w)->{
+                    if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED){
+                        startOrb(true);
+                    }else{
+                        awaitingOrbMic=true;
+                        requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},REQ_ORB_MIC_PERMISSION);
+                    }
+                })
+                .setNegativeButton("仅文字",(d,w)->startOrb(false))
+                .show();
+    }
+    private void startOrb(boolean mic){
+        if(DesktopService.start(this,mic)){
+            if(orbBtn!=null)orbBtn.setText("关闭悬浮球");
+            if(!mic)toast("悬浮球为仅文字模式");
+        }else toast("未能开启悬浮球");
+    }
+    /** Called when the orb needs Main's daemon released. */
+    private void stopRuntimeForOrb(){
+        if(runtime==null||isDestroyed()){DesktopService.mainRuntimeStopped(true);return;}
+        orbStopPending=true;
+        mainHandler.removeCallbacks(orbStopTimeout);
+        mainHandler.postDelayed(orbStopTimeout,8000);
+        runtime.start("stop","");
+    }
+    private boolean mainBusyForOrb(){
+        return !current.isEmpty()||dictateInFlight||callActive()||voiceState!=VoiceState.IDLE||pendingGuideStart||batch;
+    }
+    private boolean guardOrbChatIdle(){
+        if(DesktopService.chatBusy()){
+            toast("悬浮球任务进行中，请先在悬浮球中停止");
+            return false;
+        }
+        return true;
+    }
     private Button browser, run, loginBtn, refreshAccount, guideOpenBtn, guideViewBtn, guideStopBtn, voiceBtn, callBtn, diagToggleBtn;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private boolean diagExpanded;
     private boolean activityResumed;
+    private boolean mainStarted;
     private ClipRecorder clipRecorder;
     private MainVoiceCall voiceCall;
     private AlertDialog voiceConsentDialog;
@@ -205,6 +269,8 @@ public final class MainActivity extends Activity {
         guideStopBtn=action(guideActiveActions,getString(R.string.guide_card_stop_btn),this::stopActiveGuide,false);
         guideStopBtn.setTextColor(RED);
         guideStopBtn.setBackground(bg(0xffffece8,12));
+        orbBtn=action(row(guideCard),"开启悬浮球",this::toggleOrb,false);
+        label(guideCard,"开启后回到桌面即可看到悬浮球",12,MUTE,false);
 
         LinearLayout login=column(page);
         label(login,"ChatGPT 账户",17,INK,true);
@@ -254,6 +320,7 @@ public final class MainActivity extends Activity {
         WindowInsetsController bars=getWindow().getInsetsController();
         if(bars!=null)bars.setSystemBarsAppearance(WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS,WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS);
         runtime=new RuntimeHost(this,(op,stateName,code,text)->runOnUiThread(()->accept(op,stateName,code,text)));
+        DesktopService.setMainStopper(this::stopRuntimeForOrb);
         voiceCall=new MainVoiceCall(
                 this,
                 runtime,
@@ -281,7 +348,12 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onResume(){
         super.onResume();
+        if(orbBtn!=null) orbBtn.setText(DesktopService.isRunning()?"关闭悬浮球":"开启悬浮球");
         activityResumed=true;
+        if(pendingOrbStart){
+            pendingOrbStart=false;
+            if(DesktopService.canStart(this))beginOrbStart();
+        }
         renderAccount();
         renderGuideCard();
         renderVoiceUi();
@@ -293,6 +365,16 @@ public final class MainActivity extends Activity {
             startCallOnResume=false;
             beginVoiceCall();
         }
+    }
+    @Override protected void onStart(){
+        super.onStart();
+        mainStarted=true;
+        DesktopService.mainState(true,mainBusyForOrb());
+    }
+    @Override protected void onStop(){
+        mainStarted=false;
+        DesktopService.mainState(false,mainBusyForOrb());
+        super.onStop();
     }
     @Override protected void onPause(){
         activityResumed=false;
@@ -513,6 +595,7 @@ public final class MainActivity extends Activity {
     }
     private void beginVoiceCall(){
         if(isFinishing()||isDestroyed()||!activityResumed||isGuideBusy()||!callConsentGranted)return;
+        if(!guardOrbChatIdle())return;
         if(voiceCall==null||callActive()||voiceState!=VoiceState.IDLE||dictateInFlight)return;
         if(batch||!current.isEmpty()){
             setVoiceStatus("当前正在执行其他步骤，暂不能开始通话。",MUTE);
@@ -610,6 +693,7 @@ public final class MainActivity extends Activity {
     }
     private void beginVoiceCapture(){
         if(isFinishing()||isDestroyed()||!activityResumed||isGuideBusy()||!voiceConsentGranted)return;
+        if(!guardOrbChatIdle())return;
         if(voiceState!=VoiceState.IDLE||callActive()||dictateInFlight)return;
         if(batch||(!current.isEmpty()&&!"chat".equals(current))){
             setVoiceStatus("当前正在执行其他步骤，暂不能开始录音。",MUTE);
@@ -806,6 +890,7 @@ public final class MainActivity extends Activity {
         return pendingGuideStart||GuideSetup.isGuideActive();
     }
     private boolean guardGuideIdle(){
+        if(!guardOrbChatIdle())return false;
         if(pendingGuideStart){
             toast(getString(R.string.guide_toast_busy_starting));
             return false;
@@ -863,6 +948,10 @@ public final class MainActivity extends Activity {
     void requestStartGuide(String targetPackage,boolean guideMode,GuideStartCallback callback){
         if(isFinishing()||isDestroyed()){
             if(callback!=null)callback.done(false,getString(R.string.guide_err_cancelled));
+            return;
+        }
+        if(DesktopService.chatBusy()){
+            if(callback!=null)callback.done(false,"悬浮球任务进行中，请先在悬浮球中停止");
             return;
         }
         if(pendingGuideStart){
@@ -937,7 +1026,11 @@ public final class MainActivity extends Activity {
         super.onRequestPermissionsResult(requestCode,permissions,grantResults);
         boolean granted=grantResults!=null&&grantResults.length>0
                 &&grantResults[0]==PackageManager.PERMISSION_GRANTED;
-        if(requestCode==GuideSetup.REQ_MIC_PERMISSION){
+        if(requestCode==REQ_ORB_MIC_PERMISSION){
+            boolean want=awaitingOrbMic;
+            awaitingOrbMic=false;
+            if(want&&!isFinishing()&&!isDestroyed())startOrb(granted);
+        }else if(requestCode==GuideSetup.REQ_MIC_PERMISSION){
             GuideSetup.onMicPermissionResult(this,granted);
         }else if(requestCode==REQ_CHAT_MIC_PERMISSION){
             boolean wantStart=awaitingMicPermission&&voiceConsentGranted;
@@ -1011,6 +1104,7 @@ public final class MainActivity extends Activity {
         prompt.setText("");
     }
     private void start(String op,String text){
+        if(!"stop".equals(op)&&!guardOrbChatIdle())return;
         if(isGuideBusy()&&!"stop".equals(op)){guardGuideIdle();return;}
         if(callActive()&&!"stop".equals(op)){toast("持续通话进行中，请先结束通话");return;}
         if(voiceState!=VoiceState.IDLE&&!"chat".equals(op)&&!"stop".equals(op)){
@@ -1056,6 +1150,7 @@ public final class MainActivity extends Activity {
         if(dispatch)runtime.start("stop","");
     }
     private void stop(){
+        DesktopService.stopChat();
         revokeVoice("已停止，已取消单次语音。",true);
         revokeCall("已停止，通话已结束。",true);
         boolean pendingStopInFlight=pendingGuideStart&&"stop".equals(current);
@@ -1226,6 +1321,15 @@ public final class MainActivity extends Activity {
         }
     }
     private void accept(String op,String state,String code,String text){
+        if(orbStopPending&&"stop".equals(op)&&("ok".equals(state)||"error".equals(state))){
+            orbStopPending=false;
+            mainHandler.removeCallbacks(orbStopTimeout);
+            DesktopService.mainRuntimeStopped("ok".equals(state));
+        }
+        acceptEvent(op,state,code,text);
+        if(!mainStarted)DesktopService.mainState(false,mainBusyForOrb());
+    }
+    private void acceptEvent(String op,String state,String code,String text){
         if(isDestroyed()||isFinishing())return;
         if("private".equals(state)){
             if(current.equals("login")&&accountState==AccountState.LOGGING_IN
@@ -1436,6 +1540,9 @@ public final class MainActivity extends Activity {
         revokeVoice("",true);
         revokeCall("",true);
         cancelPendingGuideStartInternal(false);
-        clearAutoStartup();if(runtime!=null)runtime.close();clearSecret();super.onDestroy();
+        mainHandler.removeCallbacks(orbStopTimeout);
+        clearAutoStartup();if(runtime!=null)runtime.close();clearSecret();
+        DesktopService.mainGone();
+        super.onDestroy();
     }
 }

@@ -153,13 +153,18 @@ grep -Eq '^Verified using v3 scheme .*: true$' "$work/signature.txt" || die 'Mis
 grep -Fq "package: name='$application_id' versionCode='$version_code' versionName='$version_name'" "$work/badging.txt" || die 'APK package or version mismatch.'
 grep -Fxq "minSdkVersion:'$min_sdk'" "$work/badging.txt" || die 'APK minimum SDK mismatch.'
 grep -Fxq "targetSdkVersion:'$target_sdk'" "$work/badging.txt" || die 'APK target SDK mismatch.'
-if awk '/^uses-permission/ && $0 !~ /^uses-permission: name='\''android\.permission\.(INTERNET|ACCESS_NETWORK_STATE|RECORD_AUDIO)'\''$/ { bad=1 } END { exit !bad }' "$work/badging.txt"; then
+if awk '/^uses-permission/ && $0 !~ /^uses-permission: name='\''android\.permission\.(INTERNET|ACCESS_NETWORK_STATE|RECORD_AUDIO|SYSTEM_ALERT_WINDOW|FOREGROUND_SERVICE|FOREGROUND_SERVICE_SPECIAL_USE|FOREGROUND_SERVICE_MICROPHONE)'\''$/ { bad=1 } END { exit !bad }' "$work/badging.txt"; then
   die 'APK declares a disallowed permission.'
 fi
 "$build_tools/aapt2" dump xmltree --file AndroidManifest.xml "$work/AgentOS-Native.apk" > "$work/manifest.txt"
+python3 "$native_dir/build-tools/check_guide.py" \
+  --badging "$work/badging.txt" \
+  --xmltree "$work/manifest.txt"
 grep -Eq 'android:extractNativeLibs.*=(true|\(type 0x12\)0xffffffff)$' "$work/manifest.txt" || die 'APK must extract its native executables on install.'
 grep -Eq 'android:name.*="(\.|ai\.agentos\.nativeprobe\.)GuideService"' "$work/manifest.txt" || die 'APK missing .GuideService.'
 grep -Fq 'android.permission.BIND_ACCESSIBILITY_SERVICE' "$work/manifest.txt" || die 'APK .GuideService missing BIND_ACCESSIBILITY_SERVICE.'
+grep -Eq 'android:name.*="(\.|ai\.agentos\.nativeprobe\.)DesktopService"' "$work/manifest.txt" || die 'APK missing .DesktopService.'
+grep -Fq 'android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE' "$work/manifest.txt" || die 'APK .DesktopService missing PROPERTY_SPECIAL_USE_FGS_SUBTYPE.'
 python3 "$native_dir/build-tools/apk.py" verify "$work/AgentOS-Native.apk" "$work" > "$work/elf.txt"
 
 {
@@ -176,6 +181,7 @@ python3 "$native_dir/build-tools/apk.py" verify "$work/AgentOS-Native.apk" "$wor
     "$(awk '/certificate SHA-256 digest:/ {print $NF; exit}' "$work/signature.txt")"
   printf 'apk_signature_scheme=v3\nextract_native_libs=true\n'
   printf 'guide_manifest_check=passed\n'
+  printf 'desktop_manifest_check=passed\n'
   cat "$work/elf.txt"
 } > "$work/BUILD_INFO.txt"
 (cd "$work" && sha256sum AgentOS-Native.apk BUILD_INFO.txt > SHA256SUMS.txt)

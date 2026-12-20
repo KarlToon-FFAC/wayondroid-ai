@@ -170,6 +170,7 @@ public final class GuideService extends AccessibilityService {
         this.sessionId++;
         this.capture = new GuideCapture(this);
         this.pending = true;
+        DesktopService.guideChanged(true);
         this.launchDeadline = SystemClock.elapsedRealtime() + GuidePolicy.LAUNCH_MS;
         try {
             startActivity(launch);
@@ -220,6 +221,7 @@ public final class GuideService extends AccessibilityService {
         identity = null;
         deadline = 0L;
         guide = false;
+        DesktopService.guideChanged(false);
         if (!"user".equals(reason) || wasActivated) {
             try {
                 Toast.makeText(this, GuidePolicy.reasonText(reason), Toast.LENGTH_SHORT).show();
