@@ -73,6 +73,7 @@ func (f fixtureRPC) account(kind string) {
 
 func (f fixtureRPC) thread(p packet, cwd string) {
 	f.reply(p, map[string]any{
+		"model": probeModel, "serviceTier": nil,
 		"thread": map[string]string{"id": fixtureThread}, "cwd": cwd, "modelProvider": "openai",
 		"approvalPolicy": "never", "sandbox": map[string]any{"type": "readOnly", "networkAccess": false},
 	})
@@ -96,6 +97,7 @@ func TestChatStreamingSteeringInterruptAndResume(t *testing.T) {
 	}}
 	d.server = newFixture(t, ctx, func(f fixtureRPC) {
 		f.account("chatgpt")
+		f.reply(f.expect("model/list"), map[string]any{"data": []map[string]string{{"model": probeModel}}})
 		p := f.expect("thread/start")
 		var params map[string]any
 		if json.Unmarshal(p.Params, &params) != nil || params["sandbox"] != "read-only" ||
@@ -104,6 +106,9 @@ func TestChatStreamingSteeringInterruptAndResume(t *testing.T) {
 		}
 		f.thread(p, work)
 		p = f.expect("turn/start")
+		if !strings.Contains(string(p.Params), `"model":"gpt-6.1-terra"`) || !strings.Contains(string(p.Params), `"serviceTier":null`) {
+			t.Error("wrong model or tier")
+		}
 		turn := map[string]string{"id": fixtureTurn, "status": "inProgress"}
 		f.notice("turn/started", map[string]any{"turn": turn})
 		f.notice("item/agentMessage/delta", map[string]any{"turnId": fixtureTurn, "itemId": "a1", "delta": "公"})

@@ -103,8 +103,11 @@ public final class MainActivity extends Activity {
         secret=label(login,"",17,BLUE,true);secret.setVisibility(View.GONE);
         secret.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         LinearLayout chat=column(page);
-        label(chat,"文本对话",17,INK,true);
-        label(chat,"发送将使用已登录账户的额度。仅开放本机状态查询，不读取或操作其他应用。",13,MUTE,false);
+        label(chat,"GPT‑6.1 Terra   /   标准",17,INK,true);
+        label(chat,"发送会使用 ChatGPT 额度。仅开放本机状态查询。指定模型不可用时停止。",13,MUTE,false);
+        action(row(chat),"验证对话 · 发送一次短消息",()->{
+            if(free()){output.setText("");start("chat","请只回答：原生验证成功");}
+        },false);
         output=label(chat,"",14,INK,false);output.setMaxLines(18);output.setVerticalScrollBarEnabled(true);
         output.setMovementMethod(new android.text.method.ScrollingMovementMethod());
         prompt=new EditText(this);prompt.setHint("输入测试问题或追加指令");prompt.setTextSize(15);prompt.setTextColor(INK);
@@ -184,12 +187,19 @@ public final class MainActivity extends Activity {
         boolean failed=state.equals("error")||state.equals("busy");
         if(op.equals("runtime")&&failed){queue.clear();batch=false;current="";clearSecret();status.setText("运行时中止");progress.setText(code);run.setText("重新自检");return;}
         if(!op.equals(current))return;
-        if(op.equals("login"))clearSecret();
+        if(op.equals("login")){
+            clearSecret();
+            if(failed)toast("设备授权没有完成，请查看本次诊断");
+        }
         String desc=code.equals("login_required")?"待登录":failed?"失败":"完成";
         if(buttons.containsKey(op)){
             Button b=buttons.get(op);
             b.setText(titles.get(op)+" · "+desc);
             b.setTextColor(failed?0xffa13e28:code.equals("login_required")?MUTE:0xff087055);
+        }
+        if(code.equals("chatgpt_authenticated")){
+            buttons.get("account").setText("账户状态 · 已登录");
+            buttons.get("account").setTextColor(0xff087055);
         }
         status.setText(title(op)+" · "+desc);
         progress.setText((op.equals("version")&&!failed?"Codex 0.179.0":code)+"  ·  "+ms+" ms");

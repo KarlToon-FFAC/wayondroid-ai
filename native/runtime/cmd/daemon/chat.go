@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -16,8 +17,11 @@ var threadID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}
 
 const savedThread = "thread-id"
 const maxReplyBytes = 64 * 1024
+const probeModel = "gpt-6.1-terra"
 
 type threadReply struct {
+	Model  string  `json:"model"`
+	Tier   *string `json:"serviceTier"`
 	Thread struct {
 		ID string `json:"id"`
 	} `json:"thread"`
@@ -49,7 +53,7 @@ func (d *daemon) loadThread() (string, string) {
 func (d *daemon) requestThread(ctx context.Context, saved string, ephemeral bool) (string, string) {
 	method := "thread/start"
 	params := map[string]any{"cwd": d.work, "sandbox": "read-only",
-		"approvalPolicy": "never", "modelProvider": "openai"}
+		"approvalPolicy": "never", "modelProvider": "openai", "model": probeModel, "serviceTier": nil}
 	if saved != "" {
 		method = "thread/resume"
 		params["threadId"] = saved
@@ -66,6 +70,10 @@ func (d *daemon) requestThread(ctx context.Context, saved string, ephemeral bool
 	}
 	if !threadID.MatchString(reply.Thread.ID) || (saved != "" && reply.Thread.ID != saved) {
 		return "", "thread_identity_invalid"
+	}
+	if reply.Model != probeModel || (reply.Tier != nil && *reply.Tier != "" && *reply.Tier != "default" && *reply.Tier != "standard") {
+		d.closeServer()
+		return "", "terra_standard_not_confirmed"
 	}
 	if reply.CWD != d.work || reply.Provider != "openai" || reply.Approval != "never" ||
 		reply.Sandbox.Type != "readOnly" || reply.Sandbox.Network {
@@ -114,6 +122,10 @@ func (d *daemon) chat(ctx context.Context, text string, controls <-chan command)
 	if code, authenticated := d.account(ctx); !authenticated {
 		return failure(op, code)
 	}
+	catalog := d.models(ctx)
+	if catalog.State != "ok" || !strings.Contains("\n"+catalog.Text+"\n", "\n"+probeModel+"\n") {
+		return failure(op, "terra_unavailable")
+	}
 	if d.thread == "" {
 		saved, code := d.loadThread()
 		if code != "" {
@@ -130,7 +142,7 @@ func (d *daemon) chat(ctx context.Context, text string, controls <-chan command)
 		Turn turnInfo `json:"turn"`
 	}
 	code := d.server.call(ctx, "turn/start",
-		map[string]any{"threadId": d.thread, "input": turnInput(text)}, &started, stream.observe)
+		map[string]any{"threadId": d.thread, "input": turnInput(text), "model": probeModel, "serviceTier": nil}, &started, stream.observe)
 	if code != "" {
 		d.closeServer()
 		return failure(op, "turn_start_"+code)
@@ -245,6 +257,9 @@ func (s *chatStream) observe(p packet) {
 	}
 	switch p.Method {
 	case "item/agentMessage/delta":
+		if !s.sawAgentText && notice.Delta != "" {
+			s.emit(event{Op: "chat", State: "info", Code: "first_text_delta"})
+		}
 		s.streamed[notice.ItemID] = true
 		s.append(notice.Delta)
 	case "item/completed":

@@ -39,6 +39,17 @@ func (d *daemon) account(ctx context.Context) (string, bool) {
 type loginCompleted struct {
 	ID      string `json:"loginId"`
 	Success bool   `json:"success"`
+	Error   string `json:"error"`
+}
+
+func loginFailure(msg string) string {
+	msg = strings.ToLower(msg)
+	for _, tag := range []string{"401", "403", "404", "429", "500", "502", "503", "expired", "denied", "certificate", "timeout", "timed out", "dns", "connection", "token exchange", "sending request", "permission", "save", "persist"} {
+		if strings.Contains(msg, tag) {
+			return "device_login_" + strings.ReplaceAll(tag, " ", "_")
+		}
+	}
+	return "device_login_unsuccessful"
 }
 
 func (d *daemon) login(ctx context.Context) event {
@@ -94,7 +105,10 @@ func (d *daemon) login(ctx context.Context) event {
 		}
 	}
 	if !complete.Success {
-		return failure(op, "device_login_unsuccessful")
+		if _, ok := d.account(ctx); ok {
+			return success(op, "chatgpt_authenticated")
+		}
+		return failure(op, loginFailure(complete.Error))
 	}
 	if code, authenticated := d.account(ctx); !authenticated {
 		return failure(op, code)
