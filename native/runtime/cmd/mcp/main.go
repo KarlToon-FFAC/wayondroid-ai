@@ -1,5 +1,7 @@
-// Native P0-A is a standalone, capability-denying MCP endpoint. It never
-// imports the guest package, opens a device, invokes a shell or reads files.
+// Native MCP endpoint. Normal launches expose only the capability-denying
+// native_status probe. A dedicated `--guide` launch additionally exposes five
+// fixed guide tools that forward validated requests to the app's private
+// loopback bridge. There is no shell, input injection or file access here.
 package main
 
 import (
@@ -19,7 +21,31 @@ type request struct {
 
 var reserved = []string{"screenshot", "ui_dump", "tap", "swipe", "long_press", "double_tap", "drag", "two_finger", "key", "input_text", "request_approval", "run_ui_script", "annotate_screen", "end_voice_session"}
 
+// guideReserved is what remains unsupported in guide mode.
+var guideReserved = []string{"tap", "swipe", "long_press", "double_tap", "drag", "two_finger", "key", "input_text", "run_ui_script"}
+
+type server struct {
+	guide  bool
+	bridge func(name string, args json.RawMessage) bridgeResult
+}
+
 func serve(in io.Reader, out io.Writer) error {
+	return (&server{}).serve(in, out)
+}
+
+func (srv *server) tools() []object {
+	list := []object{statusTool()}
+	if srv.guide {
+		list = append(list, guideToolDefs()...)
+	}
+	return list
+}
+
+func statusTool() object {
+	return object{"name": "native_status", "description": "Report supported Native capabilities. No screen or device access.", "inputSchema": object{"type": "object", "properties": object{}, "additionalProperties": false}, "annotations": object{"readOnlyHint": true, "openWorldHint": false}}
+}
+
+func (srv *server) serve(in io.Reader, out io.Writer) error {
 	s := bufio.NewScanner(in)
 	s.Buffer(make([]byte, 4096), 1<<20)
 	enc := json.NewEncoder(out)
@@ -54,26 +80,17 @@ func serve(in io.Reader, out io.Writer) error {
 		case !ready:
 			fail(-32002, "Server not initialized")
 		case req.Method == "tools/list":
-			r["result"] = object{"tools": []object{{"name": "native_status", "description": "Report supported Native capabilities. No screen or device access.", "inputSchema": object{"type": "object", "properties": object{}, "additionalProperties": false}, "annotations": object{"readOnlyHint": true, "openWorldHint": false}}}}
+			r["result"] = object{"tools": srv.tools()}
 		case req.Method == "tools/call":
 			var p struct {
 				Name      string
-				Arguments map[string]json.RawMessage
+				Arguments json.RawMessage
 			}
 			if json.Unmarshal(req.Params, &p) != nil || p.Name == "" {
 				fail(-32602, "Invalid call")
 				break
 			}
-			if p.Name != "native_status" {
-				fail(-32601, "Unsupported by Native P0-A")
-				break
-			}
-			if len(p.Arguments) != 0 {
-				fail(-32602, "No arguments supported")
-				break
-			}
-			report, _ := json.Marshal(object{"backend": "native", "mode": "standby", "unsupported": reserved})
-			r["result"] = object{"content": []object{{"type": "text", "text": "Native P0-A ready"}, {"type": "text", "text": string(report)}}, "isError": false}
+			srv.call(r, fail, p.Name, p.Arguments)
 		case req.Method == "resources/list":
 			r["result"] = object{"resources": []any{}}
 		case req.Method == "resources/templates/list":
@@ -87,8 +104,57 @@ func serve(in io.Reader, out io.Writer) error {
 	}
 	return s.Err()
 }
+
+func (srv *server) call(r object, fail func(int, string), name string, args json.RawMessage) {
+	if name == "native_status" {
+		var m map[string]json.RawMessage
+		if len(args) != 0 && (json.Unmarshal(args, &m) != nil || len(m) != 0) {
+			fail(-32602, "No arguments supported")
+			return
+		}
+		mode, unsupported := "standby", reserved
+		if srv.guide {
+			mode, unsupported = "guide", guideReserved
+		}
+		report, _ := json.Marshal(object{"backend": "native", "mode": mode, "unsupported": unsupported})
+		r["result"] = object{"content": []object{{"type": "text", "text": "Native P0-A ready"}, {"type": "text", "text": string(report)}}, "isError": false}
+		return
+	}
+	if !srv.guide || !isGuideTool(name) {
+		fail(-32601, "Unsupported by Native P0-A")
+		return
+	}
+	raw, ok := validateGuideArgs(name, args)
+	if !ok {
+		fail(-32602, "Invalid arguments")
+		return
+	}
+	bridge := srv.bridge
+	if bridge == nil {
+		bridge = defaultBridge
+	}
+	res := bridge(name, raw)
+	if !res.OK {
+		r["result"] = object{"content": []object{{"type": "text", "text": "Guide tool unavailable: " + res.Code}}, "isError": true}
+		return
+	}
+	content := []object{{"type": "text", "text": res.Text}}
+	if res.Image != "" {
+		content = append(content, object{"type": "image", "data": res.Image, "mimeType": "image/png"})
+	}
+	r["result"] = object{"content": content, "isError": false}
+}
+
 func main() {
-	if serve(os.Stdin, os.Stdout) != nil {
+	srv := &server{}
+	switch {
+	case len(os.Args) == 1:
+	case len(os.Args) == 2 && os.Args[1] == "--guide":
+		srv.guide = true
+	default:
+		os.Exit(2)
+	}
+	if srv.serve(os.Stdin, os.Stdout) != nil {
 		os.Exit(1)
 	}
 }

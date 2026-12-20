@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="app_name">AgentOS Native</string>
+  <string name="guide_service_label">AgentOS 同屏指导</string>
+  <string name="guide_service_description">仅在你手动选择单个普通应用并确认后，用于限时 5 分钟的同屏观察与标注指导。默认待命不采集，不执行点击、滑动、输入或系统设置操作。</string>
+
+  <string name="guide_card_eyebrow">P0-B   /   仅观察与标注   ·   无操控权限</string>
+  <string name="guide_card_title">同屏指导</string>
+  <string name="guide_card_desc_idle">手动选择单个普通桌面应用，限时 5 分钟。仅在你于浮层主动提问或按住说话时读取当前画面与安全节点，绝不模拟点击或输入。</string>
+  <string name="guide_card_desc_starting">正在停止常规运行时并准备启动同屏指导…</string>
+  <string name="guide_card_desc_active_observe">同屏指导进行中 · 仅观察（只读）· 常规测试与对话已锁定</string>
+  <string name="guide_card_desc_active_guide">同屏指导进行中 · 指导标注（屏幕圈注）· 常规测试与对话已锁定</string>
+  <string name="guide_card_open_btn">配置并开启同屏指导</string>
+  <string name="guide_card_view_btn">查看指导状态</string>
+  <string name="guide_card_stop_btn">停止指导</string>
+
+  <string name="guide_setup_title">配置同屏指导</string>
+  <string name="guide_setup_subtitle">单次任务最长 5 分钟 · 切出目标应用、锁屏、撤销权限或点击停止立即关闭</string>
+  <string name="guide_setup_active_title">当前已有进行中的指导任务</string>
+  <string name="guide_setup_active_hint">如需更换目标应用或执行常规测试，请先停止当前任务。</string>
+  <string name="guide_setup_target_heading">1. 选择目标应用</string>
+  <string name="guide_setup_target_none">尚未选择目标应用</string>
+  <string name="guide_setup_target_rule">仅列出普通桌面可启动应用，已排除本应用、系统应用、设置、安装器、远程控制、无障碍、输入法、金融与身份验证等高风险应用。</string>
+  <string name="guide_setup_pick_btn">选择应用</string>
+  <string name="guide_setup_change_btn">更换应用</string>
+  <string name="guide_setup_picker_title">选择单个普通应用</string>
+  <string name="guide_setup_picker_search">搜索应用名称或包名</string>
+  <string name="guide_setup_picker_loading">正在读取符合安全范围的桌面应用…</string>
+  <string name="guide_setup_picker_empty">未找到符合安全范围的普通桌面应用</string>
+  <string name="guide_setup_picker_no_match">没有匹配搜索词的应用</string>
+
+  <string name="guide_setup_mode_heading">2. 选择任务模式（限时 5 分钟）</string>
+  <string name="guide_setup_mode_observe">仅观察（只读画面）</string>
+  <string name="guide_setup_mode_observe_desc">仅在你主动提问时获取目标应用画面与安全控件树，不绘制屏幕标注。</string>
+  <string name="guide_setup_mode_guide">指导标注（屏幕圈注）</string>
+  <string name="guide_setup_mode_guide_desc">在观察基础上绘制最多 16 项提示标注（圆圈、线段或文字），不模拟任何点击或输入。</string>
+
+  <string name="guide_setup_perm_heading">3. 手动系统授权</string>
+  <string name="guide_setup_a11y_connected">无障碍服务：已启用并已连接</string>
+  <string name="guide_setup_a11y_enabled_waiting">无障碍服务：已启用，等待系统连接</string>
+  <string name="guide_setup_a11y_disabled">无障碍服务：未启用（需手动开启）</string>
+  <string name="guide_setup_a11y_btn">前往无障碍设置</string>
+  <string name="guide_setup_a11y_unavailable">无法打开系统无障碍设置，请在系统设置中手动启用“AgentOS 同屏指导”</string>
+
+  <string name="guide_setup_mic_granted">麦克风权限（可选 · 仅指导模式）：已授权。单次语音将录音提交至 ChatGPT 云端转写后自动提问，持续通话单独开启（在指导浮层内）。</string>
+  <string name="guide_setup_mic_denied">麦克风权限（可选 · 仅指导模式）：未授权，不影响文字提问。单次语音将录音提交至 ChatGPT 云端转写后自动提问，持续通话单独开启（在指导浮层内）。</string>
+  <string name="guide_setup_mic_btn">单独申请麦克风权限</string>
+
+  <string name="guide_setup_warning_title">隐私与云端共享提示</string>
+  <string name="guide_setup_warning_body">仅在你于指导浮层中主动提问或开启语音时，才会将当前目标应用画面、安全控件树与提问或录音发送给 ChatGPT（GPT‑6.1 Terra 标准档）。仅观察模式不启用麦克风；指导模式中单次语音将录音提交至 ChatGPT 云端转写后自动提问，持续通话单独开启。不会自动截屏、不会后台录音、不会写入常规聊天记录，也不会代为点击或输入。请勿在密码、支付、证件或敏感页面发起提问。</string>
+
+  <string name="guide_setup_confirm_check">我已了解本次 5 分钟单应用范围及云端共享提示，确认手动开启</string>
+  <string name="guide_setup_start_btn">停止常规进程并开始</string>
+  <string name="guide_setup_starting_btn">正在停止常规进程…</string>
+  <string name="guide_setup_cancel_btn">取消</string>
+  <string name="guide_setup_close_btn">关闭</string>
+
+  <string name="guide_toast_busy_starting">正在停止当前进程并准备同屏指导，请稍候</string>
+  <string name="guide_toast_busy_active">同屏指导进行中，请先停止指导再执行常规操作</string>
+  <string name="guide_toast_stopped">已请求停止同屏指导</string>
+  <string name="guide_toast_started">已启动同屏指导（限时 5 分钟）</string>
+  <string name="guide_toast_mic_granted">已获得麦克风权限：指导模式单次语音将录音提交至 ChatGPT 云端转写后自动提问，持续通话单独开启</string>
+  <string name="guide_toast_mic_denied">未授予麦克风权限，仍可在浮层中使用文字提问</string>
+
+  <string name="guide_err_a11y_required">请先在系统无障碍设置中手动启用并连接“AgentOS 同屏指导”</string>
+  <string name="guide_err_already_active">当前已有进行中的同屏指导任务，请先停止</string>
+  <string name="guide_err_target_invalid">所选应用不在允许的普通应用范围内，请重新选择</string>
+  <string name="guide_err_confirm_required">请先勾选确认框</string>
+  <string name="guide_err_stop_failed">未能停止常规运行时，已取消启动同屏指导</string>
+  <string name="guide_err_begin_failed">无法启动同屏指导，请确认目标应用可打开且无障碍服务已连接</string>
+  <string name="guide_err_cancelled">已取消启动同屏指导</string>
+  <string name="guide_err_stop_timeout">等待常规进程停止超时，已取消启动同屏指导</string>
+</resources>

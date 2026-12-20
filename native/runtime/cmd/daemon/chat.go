@@ -109,6 +109,7 @@ type turnInfo struct {
 }
 
 type chatStream struct {
+	op           string
 	emit         func(event)
 	thread, id   string
 	status       string
@@ -118,7 +119,20 @@ type chatStream struct {
 }
 
 func (d *daemon) chat(ctx context.Context, text string, controls <-chan command) event {
-	const op = "chat"
+	return d.turn(ctx, "chat", text, controls)
+}
+
+// guide runs on the dedicated --guide daemon only. Its thread is ephemeral,
+// kept in memory for this process, and never read from or written to disk.
+func (d *daemon) guideTurn(ctx context.Context, text string, controls <-chan command) event {
+	if !d.guide {
+		return failure("guide", "unsupported_operation")
+	}
+	return d.turn(ctx, "guide", text, controls)
+}
+
+func (d *daemon) turn(ctx context.Context, op, text string, controls <-chan command) event {
+	guide := op == "guide"
 	if code, authenticated := d.account(ctx); !authenticated {
 		return failure(op, code)
 	}
@@ -126,18 +140,10 @@ func (d *daemon) chat(ctx context.Context, text string, controls <-chan command)
 	if catalog.State != "ok" || !strings.Contains("\n"+catalog.Text+"\n", "\n"+probeModel+"\n") {
 		return failure(op, "terra_unavailable")
 	}
-	if d.thread == "" {
-		saved, code := d.loadThread()
-		if code != "" {
-			return failure(op, code)
-		}
-		id, code := d.requestThread(ctx, saved, false)
-		if code != "" {
-			return failure(op, code)
-		}
-		d.thread = id
+	if code := d.ensureThread(ctx); code != "" {
+		return failure(op, code)
 	}
-	stream := chatStream{emit: d.emit, thread: d.thread, streamed: make(map[string]bool)}
+	stream := chatStream{op: op, emit: d.emit, thread: d.thread, streamed: make(map[string]bool)}
 	var started struct {
 		Turn turnInfo `json:"turn"`
 	}
@@ -169,7 +175,7 @@ func (d *daemon) chat(ctx context.Context, text string, controls <-chan command)
 			d.emit(d.controlTurn(deadline, control, &stream))
 		}
 	}
-	if (stream.status == "completed" || stream.status == "interrupted") &&
+	if !guide && (stream.status == "completed" || stream.status == "interrupted") &&
 		atomicWrite(d.root, savedThread, []byte(d.thread)) != nil {
 		return failure(op, "thread_id_write_failed")
 	}
@@ -258,7 +264,7 @@ func (s *chatStream) observe(p packet) {
 	switch p.Method {
 	case "item/agentMessage/delta":
 		if !s.sawAgentText && notice.Delta != "" {
-			s.emit(event{Op: "chat", State: "info", Code: "first_text_delta"})
+			s.emit(event{Op: s.opName(), State: "info", Code: "first_text_delta"})
 		}
 		s.streamed[notice.ItemID] = true
 		s.append(notice.Delta)
@@ -269,7 +275,7 @@ func (s *chatStream) observe(p packet) {
 		delete(s.streamed, notice.Item.ID)
 	case "thread/tokenUsage/updated":
 		if notice.Usage.Total.Total > 0 {
-			s.emit(event{Op: "chat", State: "info", Code: "token_usage", Text: fmt.Sprintf(
+			s.emit(event{Op: s.opName(), State: "info", Code: "token_usage", Text: fmt.Sprintf(
 				"本轮 %d · 累计 %d · 上下文上限 %d",
 				notice.Usage.Last.Total, notice.Usage.Total.Total, notice.Usage.Context)})
 		}
@@ -285,6 +291,40 @@ func (s *chatStream) append(text string) {
 	s.sawAgentText = true
 	s.sentBytes += len(text)
 	if s.sentBytes <= maxReplyBytes {
-		s.emit(event{Op: "chat", State: "delta", Code: "agent_message", Text: text})
+		s.emit(event{Op: s.opName(), State: "delta", Code: "agent_message", Text: text})
 	}
+}
+
+func (s *chatStream) opName() string {
+	if s.op == "" {
+		return "chat"
+	}
+	return s.op
+}
+
+// ensureThread is shared by text turns and calls. The guide daemon gets an
+// ephemeral in-memory thread; the normal daemon restores the saved chat thread
+// or creates one, exactly as ordinary chat does. Both pass the Terra check.
+func (d *daemon) ensureThread(ctx context.Context) string {
+	if d.thread != "" {
+		return ""
+	}
+	if d.guide {
+		id, code := d.requestThread(ctx, "", true)
+		if code != "" {
+			return code
+		}
+		d.thread = id
+		return ""
+	}
+	saved, code := d.loadThread()
+	if code != "" {
+		return code
+	}
+	id, code := d.requestThread(ctx, saved, false)
+	if code != "" {
+		return code
+	}
+	d.thread = id
+	return ""
 }

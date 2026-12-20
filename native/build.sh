@@ -71,9 +71,14 @@ fi
 if [[ -z "$version_code" ]]; then
   version_code=$((10000 + $(git -C "$repo_dir" rev-list --count HEAD)))
 fi
-version_name=${version_name:-0.1.0-p0a+${source_commit:0:12}}
+version_name=${version_name:-0.2.0-p0b+${source_commit:0:12}}
 [[ "$version_code" =~ ^[1-9][0-9]{0,9}$ ]] && ((version_code <= 2100000000)) || die 'Invalid version code.'
 [[ "$version_name" =~ ^[a-zA-Z0-9.+_-]+$ ]] || die 'Invalid version name.'
+
+python3 "$native_dir/build-tools/check_guide.py" \
+  --manifest "$native_dir/app/AndroidManifest.xml" \
+  --service-xml "$native_dir/app/res/xml/guide_service.xml" \
+  --res-dir "$native_dir/app/res"
 
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
@@ -148,12 +153,18 @@ grep -Eq '^Verified using v3 scheme .*: true$' "$work/signature.txt" || die 'Mis
 grep -Fq "package: name='$application_id' versionCode='$version_code' versionName='$version_name'" "$work/badging.txt" || die 'APK package or version mismatch.'
 grep -Fxq "minSdkVersion:'$min_sdk'" "$work/badging.txt" || die 'APK minimum SDK mismatch.'
 grep -Fxq "targetSdkVersion:'$target_sdk'" "$work/badging.txt" || die 'APK target SDK mismatch.'
+if awk '/^uses-permission/ && $0 !~ /^uses-permission: name='\''android\.permission\.(INTERNET|ACCESS_NETWORK_STATE|RECORD_AUDIO)'\''$/ { bad=1 } END { exit !bad }' "$work/badging.txt"; then
+  die 'APK declares a disallowed permission.'
+fi
 "$build_tools/aapt2" dump xmltree --file AndroidManifest.xml "$work/AgentOS-Native.apk" > "$work/manifest.txt"
 grep -Eq 'android:extractNativeLibs.*=(true|\(type 0x12\)0xffffffff)$' "$work/manifest.txt" || die 'APK must extract its native executables on install.'
+grep -Eq 'android:name.*="(\.|ai\.agentos\.nativeprobe\.)GuideService"' "$work/manifest.txt" || die 'APK missing .GuideService.'
+grep -Fq 'android.permission.BIND_ACCESSIBILITY_SERVICE' "$work/manifest.txt" || die 'APK .GuideService missing BIND_ACCESSIBILITY_SERVICE.'
 python3 "$native_dir/build-tools/apk.py" verify "$work/AgentOS-Native.apk" "$work" > "$work/elf.txt"
 
 {
   printf 'source_commit=%s\nsource_status=%s\n' "$source_commit" "$source_status"
+  printf 'stage=p0b\n'
   printf 'application_id=%s\nabi=arm64-v8a\n' "$application_id"
   printf 'version_code=%s\nversion_name=%s\n' "$version_code" "$version_name"
   printf 'compile_sdk=%s\nmin_sdk=%s\ntarget_sdk=%s\nbuild_tools=%s\n' "$compile_sdk" "$min_sdk" "$target_sdk" "$build_tools_version"
@@ -164,6 +175,7 @@ python3 "$native_dir/build-tools/apk.py" verify "$work/AgentOS-Native.apk" "$wor
   printf 'signing_mode=%s\nsigning_cert_sha256=%s\n' "$signing_mode" \
     "$(awk '/certificate SHA-256 digest:/ {print $NF; exit}' "$work/signature.txt")"
   printf 'apk_signature_scheme=v3\nextract_native_libs=true\n'
+  printf 'guide_manifest_check=passed\n'
   cat "$work/elf.txt"
 } > "$work/BUILD_INFO.txt"
 (cd "$work" && sha256sum AgentOS-Native.apk BUILD_INFO.txt > SHA256SUMS.txt)

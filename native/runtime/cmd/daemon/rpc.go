@@ -5,7 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
+	"io"
 	"strconv"
 	"sync"
 	"time"
@@ -30,6 +30,43 @@ type rpc struct {
 
 const rpcTimeout = 18 * time.Second
 
+// A 6 MiB screenshot is 8 MiB of base64, and app-server may repeat it in a
+// notification, so allow generous headroom. Longer lines are skipped, never fatal.
+const maxServerLine = 24 << 20
+
+// readBoundedLine returns one newline-terminated line. A line longer than max is
+// consumed without being buffered and reported as (nil, true). ok=false means
+// the stream ended or failed.
+func readBoundedLine(r *bufio.Reader, max int) (line []byte, ok bool) {
+	var buf []byte
+	over := false
+	for {
+		chunk, err := r.ReadSlice('\n')
+		if !over {
+			if len(buf)+len(chunk) > max {
+				over, buf = true, nil
+			} else {
+				buf = append(buf, chunk...)
+			}
+		}
+		switch err {
+		case nil:
+			if over {
+				return nil, true
+			}
+			return bytes.TrimRight(buf, "\r\n"), true
+		case bufio.ErrBufferFull:
+		case io.EOF:
+			if over || len(buf) == 0 {
+				return nil, false
+			}
+			return bytes.TrimRight(buf, "\r\n"), true // final unterminated line
+		default:
+			return nil, false
+		}
+	}
+}
+
 func newRPC(ctx context.Context, child *child) *rpc {
 	ctx, cancel := context.WithCancel(ctx)
 	r := &rpc{child: child, cancel: cancel, packets: make(chan packet, 64), readDone: make(chan struct{})}
@@ -45,11 +82,17 @@ func (r *rpc) close() {
 func (r *rpc) read(ctx context.Context) {
 	defer close(r.readDone)
 	defer close(r.packets)
-	scanner := bufio.NewScanner(r.out)
-	scanner.Buffer(make([]byte, 8192), 8*1024*1024)
-	for scanner.Scan() {
+	reader := bufio.NewReaderSize(r.out, 64*1024)
+	for {
+		line, ok := readBoundedLine(reader, maxServerLine)
+		if !ok {
+			return
+		}
+		if line == nil {
+			continue // oversized line discarded; the connection stays up
+		}
 		var p packet
-		if json.Unmarshal(scanner.Bytes(), &p) != nil {
+		if json.Unmarshal(line, &p) != nil {
 			return
 		}
 		if p.Method != "" && len(p.ID) != 0 {
@@ -73,6 +116,9 @@ func (p packet) relevant() bool {
 	switch p.Method {
 	case "turn/started", "turn/completed", "item/agentMessage/delta", "item/completed",
 		"thread/tokenUsage/updated", "account/login/completed":
+		return true
+	case "thread/realtime/started", "thread/realtime/outputAudio/delta", "thread/realtime/transcript/done",
+		"thread/realtime/error", "thread/realtime/closed":
 		return true
 	default:
 		return p.Method == "" && len(p.ID) > 0
@@ -160,8 +206,7 @@ func (d *daemon) startServer(ctx context.Context) string {
 			return ""
 		}
 	}
-	config := fmt.Sprintf(codexConfig, strconv.Quote(d.mcp), strconv.Quote(d.work))
-	if atomicWrite(d.codexHome, "config.toml", []byte(config)) != nil {
+	if atomicWrite(d.codexHome, "config.toml", []byte(d.codexConfigText())) != nil {
 		return "codex_config_write_failed"
 	}
 	c, err := d.spawn(d.codex, "app-server", "--strict-config", "--listen", "stdio://")
@@ -173,9 +218,12 @@ func (d *daemon) startServer(ctx context.Context) string {
 		UserAgent string `json:"userAgent"`
 		CodexHome string `json:"codexHome"`
 	}
-	code := r.call(ctx, "initialize", map[string]any{"clientInfo": map[string]string{
+	initParams := map[string]any{"clientInfo": map[string]string{
 		"name": "agentos_native", "title": "AgentOS Native", "version": "0.1.0",
-	}}, &init, nil)
+	}}
+	// thread/realtime/* is experimental and needs this capability, in both modes.
+	initParams["capabilities"] = map[string]any{"experimentalApi": true}
+	code := r.call(ctx, "initialize", initParams, &init, nil)
 	if code != "" {
 		r.close()
 		return "app_server_init_" + code

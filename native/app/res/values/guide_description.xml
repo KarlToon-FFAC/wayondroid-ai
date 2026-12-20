@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="guide_description">AgentOS 指导：仅在你手动确认的 5 分钟会话内读取目标应用的屏幕并显示标注，不会代你点击或输入。</string>
+</resources>

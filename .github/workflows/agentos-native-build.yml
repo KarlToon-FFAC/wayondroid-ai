@@ -1,4 +1,4 @@
-name: AgentOS Native P0-A APK
+name: AgentOS Native P0-B APK
 
 on:
   workflow_dispatch:
@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   build:
-    name: Test and package the ARM64 runtime probe
+    name: Test and package the ARM64 guide app
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     defaults:
@@ -37,6 +37,16 @@ jobs:
         working-directory: native/runtime
         run: go test -mod=readonly ./...
 
+      - name: Test Guide manifest validator
+        run: python3 -m unittest discover -s native/build-tools -p 'test_*.py' -v
+
+      - name: Validate Guide manifest and accessibility config
+        run: |
+          python3 native/build-tools/check_guide.py \
+            --manifest native/app/AndroidManifest.xml \
+            --service-xml native/app/res/xml/guide_service.xml \
+            --res-dir native/app/res
+
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
@@ -51,7 +61,7 @@ jobs:
       - name: Build and verify the signed native APK
         run: |
           version_code=$((1000000 + GITHUB_RUN_NUMBER * 1000 + GITHUB_RUN_ATTEMPT))
-          version_name="0.1.0-p0a.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}+${GITHUB_SHA:0:12}"
+          version_name="0.2.0-p0b.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}+${GITHUB_SHA:0:12}"
           bash native/build.sh --ephemeral-signing --version-code "$version_code" --version-name "$version_name"
           cd native/dist
           sha256sum --check SHA256SUMS.txt
@@ -61,7 +71,7 @@ jobs:
         id: artifact
         uses: actions/upload-artifact@v4
         with:
-          name: agentos-native-p0a-arm64-${{ github.run_id }}-${{ github.run_attempt }}
+          name: agentos-native-p0b-arm64-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             native/dist/AgentOS-Native.apk
             native/dist/BUILD_INFO.txt
@@ -73,4 +83,4 @@ jobs:
         env:
           ARTIFACT_URL: ${{ steps.artifact.outputs.artifact-url }}
         run: |
-          printf '[Download AgentOS Native P0-A ARM64 APK and checksums](%s)\n' "$ARTIFACT_URL" >> "$GITHUB_STEP_SUMMARY"
+          printf '[Download AgentOS Native P0-B ARM64 APK and checksums](%s)\n' "$ARTIFACT_URL" >> "$GITHUB_STEP_SUMMARY"

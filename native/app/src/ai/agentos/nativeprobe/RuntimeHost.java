@@ -27,8 +27,16 @@ final class RuntimeHost {
     private Tunnel tunnel;
     private volatile boolean closed;
     private final File root;
-    RuntimeHost(Context c,Listener l){
-        context=c.getApplicationContext(); listener=l;
+    private final boolean guide;
+    static final int MAX_DICTATE_CHARS=2_100_000;  // 30 s PCM16 24 kHz = 1.44 MB -> 1.92 MB base64
+    static final int MAX_CALL_CHARS=20_000;        // <=200 ms chunk = 12.8 KB base64
+    static final int MAX_TEXT_CHARS=Integer.MAX_VALUE; // other ops unchanged
+    private static final Set<String> GUIDE_OPS=new HashSet<>(Arrays.asList(
+            "guide","interrupt","steer","dictate","dictate_stop","call_start","call_audio","call_stop"));
+    RuntimeHost(Context c,Listener l){ this(c,l,false); }
+    /** Guide-only host: daemon gets --guide and keeps an ephemeral thread apart from saved chat. */
+    RuntimeHost(Context c,Listener l,boolean guideOnly){
+        context=c.getApplicationContext(); listener=l; guide=guideOnly;
         root=new File(context.getFilesDir(),"native");
     }
     void start(String op,String value) {
@@ -37,6 +45,10 @@ final class RuntimeHost {
             if(closed)return;
             try {
                 if("stop".equals(op)){stopAll();return;}
+                if(guide&&!GUIDE_OPS.contains(op)){event(op,"error","guide_op_denied");return;}
+                if(value.length()>("dictate".equals(op)?MAX_DICTATE_CHARS:"call_audio".equals(op)?MAX_CALL_CHARS:MAX_TEXT_CHARS)){event(op,"error","payload_too_large");return;}
+                if(("call_audio".equals(op)||"call_stop".equals(op)||"dictate_stop".equals(op))&&(daemon==null||!daemon.isAlive()))return;
+                if(!guide&&op.equals("guide")){event(op,"error","guide_op_denied");return;}
                 if("android".equals(op)){ probes.execute(this::connectivity);return; }
                 if(daemon==null || !daemon.isAlive()){
                     if("interrupt".equals(op)||"steer".equals(op)){event(op,"error","no_turn");return;}
@@ -60,8 +72,10 @@ final class RuntimeHost {
             }
         }
         File ca=new File(root,"ca.pem");
-        ProcessBuilder builder=new ProcessBuilder(new File(dir,"libagentosd.so").getAbsolutePath(),
-                "--native-dir",dir.getAbsolutePath());
+        ArrayList<String> argv=new ArrayList<>(Arrays.asList(new File(dir,"libagentosd.so").getAbsolutePath(),
+                "--native-dir",dir.getAbsolutePath()));
+        if(guide)argv.add("--guide");
+        ProcessBuilder builder=new ProcessBuilder(argv);
         Map<String,String> env=builder.environment();
         env.clear();
         env.put("ANDROID_ROOT","/system");env.put("ANDROID_DATA","/data");

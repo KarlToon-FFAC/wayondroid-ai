@@ -90,7 +90,11 @@ func (r mcpToolResult) ready() bool {
 }
 
 func (d *daemon) directMCP(ctx context.Context) event {
-	c, err := d.spawn(d.mcp)
+	var mcpArgs []string
+	if d.guide {
+		mcpArgs = []string{"--guide"}
+	}
+	c, err := d.spawn(d.mcp, mcpArgs...)
 	if err != nil {
 		return failure("mcp", execError(err))
 	}
@@ -121,7 +125,11 @@ func (d *daemon) directMCP(ctx context.Context) event {
 	if code := r.call(ctx, "tools/list", struct{}{}, &list, nil); code != "" {
 		return failure("mcp", "mcp_list_"+code)
 	}
-	if len(list.Tools) != 1 || list.Tools[0].Name != mcpTool || list.NextCursor != "" {
+	var names []string
+	for _, tool := range list.Tools {
+		names = append(names, tool.Name)
+	}
+	if !d.exactTools(names) || list.NextCursor != "" {
 		return failure("mcp", "mcp_tools_unexpected")
 	}
 	d.emit(event{Op: "mcp", State: "info", Code: "mcp_tools_list_ok"})
@@ -155,7 +163,7 @@ func (d *daemon) registry(ctx context.Context) event {
 		return failure("registry", "codex_mcp_servers_unexpected")
 	}
 	server := listed.Data[0]
-	if len(server.Tools) != 1 || server.ToolsError != nil || server.Tools[mcpTool].Name != mcpTool {
+	if len(server.Tools) != d.toolCount() || server.ToolsError != nil || server.Tools[mcpTool].Name != mcpTool || !d.knownTools(server.Tools) {
 		return failure("registry", "codex_mcp_tools_unexpected")
 	}
 	d.emit(event{Op: "registry", State: "info", Code: "codex_mcp_registered"})
@@ -178,4 +186,41 @@ func (d *daemon) registry(ctx context.Context) event {
 		return failure("registry", "codex_mcp_tool_result_invalid")
 	}
 	return success("registry", "codex_mcp_native_status_ok")
+}
+
+func (d *daemon) wantedTools() []string {
+	if d.guide {
+		return guideTools
+	}
+	return []string{mcpTool}
+}
+
+func (d *daemon) toolCount() int { return len(d.wantedTools()) }
+
+// exactTools requires the advertised set to equal the allowed set, no more, no less.
+func (d *daemon) exactTools(names []string) bool {
+	if len(names) != d.toolCount() {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, n := range names {
+		seen[n] = true
+	}
+	for _, want := range d.wantedTools() {
+		if !seen[want] {
+			return false
+		}
+	}
+	return len(seen) == len(names)
+}
+
+func (d *daemon) knownTools(tools map[string]struct {
+	Name string `json:"name"`
+}) bool {
+	for _, want := range d.wantedTools() {
+		if tools[want].Name != want {
+			return false
+		}
+	}
+	return true
 }
